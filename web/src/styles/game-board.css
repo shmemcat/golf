@@ -1,5 +1,6 @@
 /* Golf shares the sister games' quiet seats, turn outline, card lift and hint. */
 .golf-game-shell {
+  position: relative;
   container-type: inline-size;
   width: min(1030px, 95vw);
   margin: 20px auto;

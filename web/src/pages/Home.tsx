@@ -5,6 +5,7 @@ import { faCards } from "@fortawesome/pro-regular-svg-icons/faCards";
 import { Navbar } from "@/components/Navbar";
 import { GolfLogo } from "@/components/GolfLogo";
 import { MenuLink } from "@/components/Buttons";
+import { ArtistSignatureLink } from "@/components/ArtistSignatureLink";
 import containers from "@/styles/containers.module.css";
 import { cardsHome } from "@/lib/links";
 export default function Home() {
@@ -57,6 +58,7 @@ export default function Home() {
         >
           <FontAwesomeIcon icon={faCards} />
         </motion.a>
+        <ArtistSignatureLink />
       </main>
     </>
   );

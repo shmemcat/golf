@@ -2,6 +2,7 @@ import React from "react";
 import containers from "@/styles/containers.module.css";
 import { Navbar } from "@/components/Navbar";
 import { GolfLogo } from "@/components/GolfLogo";
+import { ArtistSignatureLink } from "@/components/ArtistSignatureLink";
 import { motion } from "framer-motion";
 
 export type PageLayoutVariant = "default" | "menu";
@@ -72,5 +73,6 @@ export const PageLayout: React.FC<PageLayoutProps> = ({
         {children}
       </div>
     </motion.div>
+    <ArtistSignatureLink />
   </div>
 );

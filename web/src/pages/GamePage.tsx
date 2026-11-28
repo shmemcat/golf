@@ -12,6 +12,7 @@ import { faFlag } from "@fortawesome/pro-solid-svg-icons/faFlag";
 import { faEye } from "@fortawesome/pro-solid-svg-icons/faEye";
 import { faEyeSlash } from "@fortawesome/pro-solid-svg-icons/faEyeSlash";
 import { Navbar } from "@/components/Navbar";
+import { ArtistSignatureLink } from "@/components/ArtistSignatureLink";
 import { Button, MenuLink } from "@/components/Buttons";
 import { PageLayout } from "@/components/ui/PageLayout";
 import { ActiveGameModal } from "@/components/ActiveGameModal";
@@ -384,6 +385,7 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
           </button>
         </footer>}
       </main>
+      <ArtistSignatureLink />
       {motion && <CardFlight key={`${motion.kind}-${motion.seat}-${motion.index}`} flight={motion} board={board} viewedSeat={cycled ? viewedSeat : undefined}
         ownerBack={motion.kind === "draw" || motion.kind === "upcard" ? undefined : cardBackFor(motion.seat)} />}
       {game.phase === "game-over" && showResults && !recordOpen && (resultsHidden ? resultsButton : <GameOverBlock
