@@ -504,6 +504,10 @@
     border-radius: 0;
   }
 
+  .artist-signature-link {
+    display: none;
+  }
+
   .create-button-container {
     flex-direction: column;
   }
