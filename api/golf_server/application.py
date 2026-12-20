@@ -1,5 +1,4 @@
 """Golf's own HTTP API and Socket.IO transport. No Hearts/Euchre game imports."""
-import copy
 import json
 import os
 import re
@@ -12,6 +11,7 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_socketio import SocketIO
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 from .account_contracts import AccountsUnavailable
 from .account_remote import RemoteAccounts
 from .extensions import db
@@ -52,6 +52,14 @@ def create_app(config=None, *, accounts=None):
         origins = [o.strip() for o in origins.split(",") if o.strip()]
     app.config["GOLF_ORIGINS"] = set(origins)
     provider = accounts or RemoteAccounts(app.config["CARDS_ACCOUNTS_URL"], "golf-game", app.config["CARDS_SERVICE_TOKEN"])
+
+    def deletion_token_ready():
+        tokens = app.config.get("GAME_ACCOUNT_TOKENS")
+        callback = tokens.get("golf") if isinstance(tokens, dict) else None
+        return isinstance(callback, str) and len(callback) >= 32
+
+    if getattr(provider, "remote", False) and not deletion_token_ready():
+        raise ValueError("Configure a separate accounts-to-Golf callback key")
     app.extensions["accounts"] = provider
     db.init_app(app)
     CORS(app, origins=origins, supports_credentials=True)
@@ -130,7 +138,7 @@ def create_app(config=None, *, accounts=None):
 
     @app.get("/ready")
     def ready():
-        good = schema_ready()
+        good = schema_ready() and deletion_token_ready()
         return jsonify(status="ready" if good else "not-ready", component="golf-game"), 200 if good else 503
 
     @app.get("/api/golf/session")
@@ -216,44 +224,36 @@ def create_app(config=None, *, accounts=None):
 
     @app.post("/_internal/games/v1/golf/delete-user")
     def delete_user():
-        expected = app.config["GAME_ACCOUNT_TOKENS"].get("golf", "")
+        tokens = app.config.get("GAME_ACCOUNT_TOKENS")
+        expected = tokens.get("golf") if isinstance(tokens, dict) else None
         supplied = request.headers.get("Authorization", "")
-        if len(expected) < 32 or request.headers.get("X-Cards-Service") != "accounts" or not secrets.compare_digest(supplied, "Bearer " + expected):
+        if (not isinstance(expected, str) or len(expected) < 32
+                or request.headers.get("X-Cards-Service") != "accounts"
+                or not isinstance(supplied, str) or len(supplied) > 1024
+                or not secrets.compare_digest(supplied, "Bearer " + expected)):
             return jsonify(error="Unauthorized"), 401
         value = body()
         uid, rid = value.get("user_id"), value.get("request_id")
-        if type(uid) is not int or uid <= 0 or not isinstance(rid, str) or not 1 <= len(rid) <= 64:
+        if type(uid) is not int or not 0 < uid < 2**63 or not isinstance(rid, str) or not 1 <= len(rid) <= 64:
             raise Rejected("Invalid deletion request.")
-        with runtime.lock:
-            if not db.session.get(DeletedUser, uid):
+        try:
+            with runtime.lock:
+                if db.session.get(DeletedUser, uid):
+                    return jsonify(version=1, deleted=True, request_id=rid)
                 db.session.add(DeletedUser(user_id=uid, request_id=rid))
-            Result.query.filter_by(user_id=uid).delete()
-            AchievementUnlock.query.filter_by(user_id=uid).delete()
-            for row in Room.query.all():
-                data = copy.deepcopy(row.data)
-                runtime.record_completed_holes(data)
-                changed = False
-                old_key = f"account:{uid}"
-                if old_key in data.get("removed", {}):
-                    data["removed"].pop(old_key)
-                    changed = True
-                for person in data["seats"]:
-                    if person.get("userId") == uid:
-                        person.update(userId=None, name="Deleted player", profileIcon="user", cardBack="argyle", left=True, actor="deleted:" + secrets.token_hex(8))
-                        changed = True
-                for record in data.get("holeRecords", []):
-                    for player in record["players"]:
-                        if player["actor"] == old_key:
-                            player.update(actor="deleted:" + secrets.token_hex(8), name="Deleted player", icon="user")
-                            changed = True
-                if changed:
-                    data["receipts"].pop(old_key, None)
-                    if data["host"] == old_key:
-                        data["host"] = next((p["actor"] for p in data["seats"] if not p.get("left") and not p["isBot"]), "deleted")
-                    if data.get("createRequest", [None])[0] == old_key:
-                        data["createRequest"] = ["deleted", "deleted"]
-                    runtime.save(row, data, "account_deleted")
-            db.session.commit()
+                db.session.flush()
+                Result.query.filter_by(user_id=uid).delete()
+                AchievementUnlock.query.filter_by(user_id=uid).delete()
+                updates = []
+                for row in Room.query.all():
+                    updated = runtime.scrub_deleted_user(row, uid)
+                    if updated is not None:
+                        updates.append(updated)
+                db.session.commit()
+                runtime.finish_deleted_user(uid, updates)
+        except SQLAlchemyError:
+            db.session.rollback()
+            return jsonify(error="Cleanup will retry"), 503
         return jsonify(version=1, deleted=True, request_id=rid)
 
     def socket_actor():

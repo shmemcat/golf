@@ -242,6 +242,8 @@ class GolfRuntime:
 
     def record_completed_holes(self, data):
         """Archive only finished boards; never include a live hole's hidden cards."""
+        if data.get("_storage_pruned"):
+            return
         records = data.setdefault("holeRecords", [])
         for game in (data.get("previousHole"), data.get("game")):
             if (not game or game["phase"] not in ("round-over", "game-over")
@@ -261,7 +263,7 @@ class GolfRuntime:
             records.append({"hole": game["hole"], "wentOut": game.get("wentOut", (game["turn"] + 1) % len(players)), "players": players})
         records.sort(key=lambda record: record["hole"])
 
-    def save(self, row, data, kind, seat=None, detail=None):
+    def stage_save(self, row, data, kind, seat=None, detail=None):
         self.record_completed_holes(data)
         self.clear_legacy_deadlines(data)
         mark_terminal(data)
@@ -271,8 +273,78 @@ class GolfRuntime:
         if data.get("game"):
             db.session.add(Event(game_id=data["game"]["id"], revision=data["revision"], seat=seat, kind=kind, detail=detail or {}))
         db.session.add(row)
+
+    def save(self, row, data, kind, seat=None, detail=None):
+        self.stage_save(row, data, kind, seat, detail)
         db.session.commit()
         self.publish(data)
+
+    def scrub_deleted_user(self, row, uid):
+        """Transition or scrub one room for a deleted account without committing."""
+        data = copy.deepcopy(row.data)
+        old_key = f"account:{uid}"
+        changed = False
+        pruned = bool(data.get("_storage_pruned"))
+        if not pruned:
+            self.record_completed_holes(data)
+        if data["mode"] == "multiplayer" and not data.get("closed") and not pruned:
+            while True:
+                seat = next(
+                    (i for i, person in enumerate(data["seats"])
+                     if (person.get("userId") == uid or person.get("actor") == old_key)
+                     and (not person.get("left") or not data.get("game"))),
+                    None,
+                )
+                if seat is None:
+                    break
+                self.remove_participant(data, seat, "account_deleted")
+                changed = True
+        for person in data["seats"]:
+            if person.get("userId") == uid or person.get("actor") == old_key:
+                person.update(userId=None, name="Deleted player", profileIcon="user", cardBack="argyle", left=True,
+                              actor="deleted:" + secrets.token_hex(8))
+                changed = True
+                if data["mode"] == "bot" and not pruned and not data.get("closed"):
+                    data.update(closed=True, closedReason=data.get("closedReason") or "empty",
+                                stage="closed", next=None, motion=None)
+        if old_key in data.get("removed", {}):
+            data["removed"].pop(old_key)
+            changed = True
+        for record in data.get("holeRecords", []):
+            for player in record["players"]:
+                if player["actor"] == old_key:
+                    player.update(actor="deleted:" + secrets.token_hex(8), name="Deleted player", icon="user")
+                    changed = True
+        if old_key in data.get("receipts", {}):
+            data["receipts"].pop(old_key, None)
+            changed = True
+        if data.get("host") == old_key:
+            data["host"] = next((p["actor"] for p in data["seats"] if not p.get("left") and not p["isBot"]), "deleted")
+            changed = True
+        if data.get("createRequest") and data["createRequest"][0] == old_key:
+            data["createRequest"] = ["deleted", "deleted"]
+            changed = True
+        if not changed:
+            return None
+        self.stage_save(row, data, "account_deleted")
+        return data
+
+    def finish_deleted_user(self, uid, updates):
+        """Notify and clear live sockets after an atomic account-deletion commit."""
+        old_key = f"account:{uid}"
+        for membership in list(self.lobby_departures):
+            if membership[1] == old_key:
+                self.lobby_departures.pop(membership, None)
+        removed_sids = []
+        for store in (self.connections, self.spectators):
+            for sid, (code, key) in list(store.items()):
+                if key == old_key:
+                    store.pop(sid, None)
+                    removed_sids.append((sid, code))
+        for sid, code in removed_sids:
+            self.socketio.emit("golf:removed", {"code": code, "reason": "account_deleted"}, to=sid, namespace=NAMESPACE)
+        for data in updates:
+            self.publish(data)
 
     def create(self, actor, count, mode, request_id, name=None):
         if type(count) is not int or not 2 <= count <= 6 or mode not in ("bot", "multiplayer"):
@@ -346,6 +418,8 @@ class GolfRuntime:
                 pass
             if data["game"]:
                 return self.view(data, actor["key"])
+            if data["mode"] == "multiplayer":
+                data["seats"] = [p for p in data["seats"] if not p.get("left")]
             if len(data["seats"]) >= data["capacity"]:
                 raise Rejected("This lobby has already started or is full.")
             ensure_capacity(open_games(actor["key"]))
@@ -564,6 +638,8 @@ class GolfRuntime:
             if action == "start":
                 if game or data["host"] != actor["key"]:
                     raise Rejected("Only the host can start this lobby.")
+                if data["mode"] == "multiplayer":
+                    data["seats"] = [p for p in data["seats"] if not p.get("left")]
                 if len(data["seats"]) < 2:
                     raise Rejected("Wait for at least one other player.")
                 data.setdefault("lobbyCapacity", data["capacity"])
