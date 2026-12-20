@@ -69,7 +69,7 @@ jobs:
             org.opencontainers.image.version=${{ env.RELEASE_TAG }}
       - name: Smoke check the isolated image before publishing
         run: |
-          docker run --rm "ghcr.io/shmemcat/golf-game-api:$RELEASE_TAG" python -c "from golf_server.application import create_app; app=create_app({'SQLALCHEMY_DATABASE_URI':'sqlite://','SECRET_KEY':'s'*40,'CARDS_SERVICE_TOKEN':'r'*40,'START_GOLF_WORKER':False}); assert app.test_client().get('/health').json['component']=='golf-game'; assert app.test_client().get('/ready').status_code==503"
+          docker run --rm "ghcr.io/shmemcat/golf-game-api:$RELEASE_TAG" python -c "from golf_server.application import create_app; app=create_app({'SQLALCHEMY_DATABASE_URI':'sqlite://','SECRET_KEY':'s'*40,'CARDS_SERVICE_TOKEN':'r'*40,'GAME_ACCOUNT_TOKENS':{'golf':'c'*40},'START_GOLF_WORKER':False}); assert app.test_client().get('/health').json['component']=='golf-game'; assert app.test_client().get('/ready').status_code==503"
       - name: Publish the immutable version and record its digest
         run: |
           image="ghcr.io/shmemcat/golf-game-api:$RELEASE_TAG"
