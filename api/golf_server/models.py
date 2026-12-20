@@ -1,12 +1,12 @@
-from datetime import datetime
 from .extensions import db
+from .time_utils import utcnow
 
 
 class Room(db.Model):
     __tablename__ = "golf_rooms"
     code = db.Column(db.String(8), primary_key=True)
     data = db.Column(db.JSON, nullable=False)
-    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
 
 class Result(db.Model):
@@ -15,7 +15,7 @@ class Result(db.Model):
     user_id = db.Column(db.BigInteger, primary_key=True, index=True)
     mode = db.Column(db.String(16), nullable=False, index=True)
     status = db.Column(db.String(16), nullable=False, default="active")
-    started_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    started_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     completed_at = db.Column(db.DateTime, index=True)
     won = db.Column(db.Boolean, nullable=False, default=False)
     score = db.Column(db.Integer, nullable=False, default=0)
@@ -30,7 +30,7 @@ class Event(db.Model):
     seat = db.Column(db.Integer)
     kind = db.Column(db.String(24), nullable=False)
     detail = db.Column(db.JSON, nullable=False, default=dict)
-    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     __table_args__ = (db.UniqueConstraint("game_id", "revision", name="golf_event_revision"),)
 
 
@@ -38,7 +38,7 @@ class AchievementUnlock(db.Model):
     __tablename__ = "golf_achievement_unlocks"
     user_id = db.Column(db.BigInteger, primary_key=True)
     achievement_id = db.Column(db.String(64), primary_key=True)
-    earned_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    earned_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
 
 class DeletedUser(db.Model):

@@ -12,6 +12,7 @@ from flask_limiter.util import get_remote_address
 from flask_socketio import SocketIO
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
+from werkzeug.middleware.proxy_fix import ProxyFix
 from .account_contracts import AccountsUnavailable
 from .account_remote import RemoteAccounts
 from .extensions import db
@@ -35,6 +36,7 @@ def create_app(config=None, *, accounts=None):
         CARDS_ACCOUNTS_URL=os.environ.get("CARDS_ACCOUNTS_URL", "http://127.0.0.1:5100"),
         CARDS_SERVICE_ID="golf-game", CARDS_SERVICE_TOKEN=os.environ.get("CARDS_SERVICE_TOKEN", ""),
         GAME_ACCOUNT_TOKENS=json.loads(os.environ.get("CARDS_GAME_ACCOUNT_TOKENS", "{}")),
+        TRUSTED_PROXY_HOPS=int(os.environ.get("TRUSTED_PROXY_HOPS", "0")),
         CORS_ORIGINS=os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://localhost:3003,http://127.0.0.1:3003"),
         GOLF_TIMINGS=TIMINGS.copy(), START_GOLF_WORKER=True, MAX_CONTENT_LENGTH=16384,
     )
@@ -47,6 +49,11 @@ def create_app(config=None, *, accounts=None):
     app.config["SQLALCHEMY_DATABASE_URI"] = uri
     app.config["CARDS_COOKIE_SECURE"] = app.config["CARDS_PUBLIC_URL"].startswith("https://")
     app.config["SESSION_COOKIE_SECURE"] = app.config["CARDS_COOKIE_SECURE"]
+    hops = app.config["TRUSTED_PROXY_HOPS"]
+    if type(hops) is not int or not 0 <= hops <= 3:
+        raise ValueError("TRUSTED_PROXY_HOPS must be between 0 and 3")
+    if hops:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops)
     origins = app.config["CORS_ORIGINS"]
     if isinstance(origins, str):
         origins = [o.strip() for o in origins.split(",") if o.strip()]

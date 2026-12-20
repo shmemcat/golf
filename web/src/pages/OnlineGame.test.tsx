@@ -6,7 +6,6 @@ import { AccountSummary } from "@/components/AccountSummary";
 import { projectTable } from "@/hooks/useServerGolfTable";
 import { useGolfRoom } from "@/hooks/useGolfRoom";
 import { statisticsFixture, roomFixture } from "@/test/golfFixtures";
-import { recordResult } from "@/lib/results";
 import { createGame } from "@/game/engine";
 import { StrictMode } from "react";
 import { LobbyRoom } from "@/components/LobbyRoom";
@@ -259,7 +258,9 @@ it.each([false, true])("leaves the lobby from final results while disconnected a
 
 it("shows server account totals under All Time and exactly two separate categories, without importing local scores", async () => {
   const local = createGame(2);
-  recordResult({ ...local, phase: "game-over", hole: 9, history: Array.from({ length: 9 }, () => [1, 2]) }, "1");
+  localStorage.setItem("golf.results.v1:1", JSON.stringify([{
+    id: local.id, finishedAt: new Date().toISOString(), scores: [9, 18], holes: Array(9).fill(1),
+  }]));
   const fetcher = vi.fn(async (path: string) => path === "/api/golf/stats" ? response({ statistics: statisticsFixture(2, 3) }) : response({ user: account, csrf_token: "shared" }));
   vi.stubGlobal("fetch", fetcher);
   render(<MemoryRouter><Providers><AccountSummary userId="1" /></Providers></MemoryRouter>);

@@ -1,10 +1,12 @@
 """Golf-only, idempotent account results and global rankings."""
-from datetime import datetime
+from collections import defaultdict
+import itertools
 import time
 from .extensions import db
 from .models import AchievementUnlock, DeletedUser, Result
 from .engine import visible_bonus
 from .achievements import holiday_achievements, social_achievements
+from .time_utils import utcfromtimestamp, utcnow
 
 COUNTERS = ("deck_draws", "discard_draws", "replacements", "discarded_draws", "cards_revealed", "autoplay_turns")
 
@@ -13,7 +15,7 @@ def save_results(data, terminal=False, abandoned=False, cancelled=False):
     game = data.get("game")
     if not game:
         return
-    now = datetime.utcnow()
+    now = utcnow()
     scores = [p["score"] for p in game["players"]]
     before_final = ([sum(hole[seat] for hole in game["history"][:8]) for seat in range(len(scores))]
                     if len(game["history"]) == 9 else None)
@@ -25,7 +27,7 @@ def save_results(data, terminal=False, abandoned=False, cancelled=False):
         result = db.session.get(Result, key)
         if result and result.status != "active":
             continue
-        result = result or Result(game_id=game["id"], user_id=uid, mode=data["mode"], started_at=datetime.utcfromtimestamp(data["startedAt"]))
+        result = result or Result(game_id=game["id"], user_id=uid, mode=data["mode"], started_at=utcfromtimestamp(data["startedAt"]))
         result.status = "abandoned" if abandoned or person.get("left") else "cancelled" if cancelled else "completed" if terminal else "active"
         result.completed_at = now if result.status != "active" else None
         result.score = scores[seat]
@@ -128,7 +130,7 @@ def leaderboard(mode, accounts):
     if mode == "achievements":
         return {"monthly": [], "all_time": achievement_rankings(accounts)}
     from sqlalchemy import func
-    month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    month = utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
     def rankings(monthly):
         query = db.session.query(Result.user_id, func.count(Result.game_id).label("wins")).filter(
@@ -139,8 +141,9 @@ def leaderboard(mode, accounts):
         rows = query.group_by(Result.user_id).order_by(func.count(Result.game_id).desc(), Result.user_id).all()
         # Profiles come only from Cards; deleted/private account identities disappear.
         profiles = accounts.public_profiles([uid for uid, _ in rows])
-        visible = [(profiles[uid], wins) for uid, wins in rows if uid in profiles][:10]
-        return [{"rank": i + 1, "username": p.username, "profile_icon": p.profile_icon, "games_won": wins} for i, (p, wins) in enumerate(visible)]
+        visible = [(profiles[uid], wins) for uid, wins in rows if uid in profiles]
+        visible.sort(key=lambda item: (-item[1], item[0].username.lower(), item[0].id))
+        return [{"rank": i + 1, "username": p.username, "profile_icon": p.profile_icon, "games_won": wins} for i, (p, wins) in enumerate(visible[:10])]
     return {"monthly": rankings(True), "all_time": rankings(False)}
 
 
@@ -150,19 +153,26 @@ def achievement_count(stats):
 
 
 def achievement_rankings(accounts):
-    from collections import defaultdict
-
-    results, unlocks = defaultdict(list), defaultdict(set)
-    deleted = {row.user_id for row in DeletedUser.query.all()}
-    for row in Result.query.yield_per(200):
-        if row.user_id not in deleted:
-            results[row.user_id].append(row)
-    for row in AchievementUnlock.query.all():
-        if row.user_id not in deleted:
-            unlocks[row.user_id].add(row.achievement_id)
-    counts = {uid: achievement_count(summarize(results[uid], unlocks[uid])) for uid in results.keys() | unlocks.keys()}
-    profiles = accounts.public_profiles([uid for uid, count in counts.items() if count > 0])
-    visible = [(profiles[uid], count) for uid, count in counts.items() if count > 0 and uid in profiles]
+    deleted_ids = db.session.query(DeletedUser.user_id)
+    unlocks = defaultdict(set)
+    for uid, achievement_id in db.session.query(
+        AchievementUnlock.user_id, AchievementUnlock.achievement_id
+    ).filter(~AchievementUnlock.user_id.in_(deleted_ids)):
+        unlocks[uid].add(achievement_id)
+    counts = {}
+    finished_rows = Result.query.filter(
+        Result.status != "active", ~Result.user_id.in_(deleted_ids)
+    ).order_by(Result.user_id).yield_per(200)
+    for uid, group in itertools.groupby(finished_rows, key=lambda row: row.user_id):
+        count = achievement_count(summarize(list(group), unlocks.pop(uid, ())))
+        if count > 0:
+            counts[uid] = count
+    for uid, user_unlocks in unlocks.items():
+        count = achievement_count(summarize((), user_unlocks))
+        if count > 0:
+            counts[uid] = count
+    profiles = accounts.public_profiles(list(counts))
+    visible = [(profiles[uid], count) for uid, count in counts.items() if uid in profiles]
     visible.sort(key=lambda item: (-item[1], item[0].username.lower(), item[0].id))
     return [{"rank": i + 1, "username": p.username, "profile_icon": p.profile_icon, "achievement_count": count}
             for i, (p, count) in enumerate(visible[:10])]

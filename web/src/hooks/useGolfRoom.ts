@@ -16,7 +16,7 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
   const [attempt, setAttempt] = useState(0);
-  const retry = () => setAttempt(n => n + 1);
+  const retry = useCallback(() => setAttempt(n => n + 1), []);
   const accept = useCallback((next: RoomState) => {
     if (next.code !== code || (latest.current && next.revision < latest.current.revision)) return;
     latest.current = next;
@@ -106,7 +106,7 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
     );
     return () => { alive = false; clearRetry(); stopWake(); socket.removeAllListeners(); socket.disconnect(); };
   }, [code, accept, attempt, user?.id, autoJoin, loading]);
-  const command = async (action: string, detail: Record<string, unknown> = {}) => {
+  const command = useCallback(async (action: string, detail: Record<string, unknown> = {}) => {
     if (!state || busy.current) return false;
     if (state.mySeat === null) return action === "leave";
     busy.current = true;
@@ -132,6 +132,6 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
       }
       return false;
     } finally { busy.current = false; setPending(false); }
-  };
+  }, [code, state, accept]);
   return { state, error, connected, pending, command, retry, needsJoin, removedReason };
 }

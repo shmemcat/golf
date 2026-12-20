@@ -7,7 +7,6 @@ import GamePage, { GolfTableView } from "./GamePage";
 import { DEAL_MS, FLIP_MS, FLIGHT_MS } from "@/hooks/useGolfTable";
 import type { useGolfTable } from "@/hooks/useGolfTable";
 import { createGame, discardDraw, drawCard, nextHole, openCard, openOpponents, startPlay, turnUpDeck, type Game, type Rank } from "@/game/engine";
-import { readResults } from "@/lib/results";
 import { readLocalGame, saveLocalGame } from "@/lib/localGame";
 import { BOT_NAMES } from "@/game/seats";
 
@@ -498,13 +497,13 @@ it("plays a guest nine-hole game without crediting an account and starts a fresh
     expect(finishedHoles).toBe(8);
     expect(within(screen.getByRole("table", { name: "Final scores" })).getAllByRole("row")).toHaveLength(3);
     expect(view.container.querySelector(".golf-info-pill")).toHaveTextContent("Hole 9 / 9");
-    expect(readResults("golfer")).toHaveLength(0);
+    expect(localStorage.getItem("golf.results.v1:golfer")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Play Again", exact: true }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(view.container.querySelector(".golf-info-pill")).toHaveTextContent("Hole 1 / 9");
     expect(view.container.querySelectorAll(".golf-seat")).toHaveLength(2);
     expect([...view.container.querySelectorAll(".golf-seat-score")].every(score => score.textContent === "0 points")).toBe(true);
-    expect(readResults("golfer")).toHaveLength(0);
+    expect(localStorage.getItem("golf.results.v1:golfer")).toBeNull();
   } finally {
     view.unmount();
     vi.useRealTimers();

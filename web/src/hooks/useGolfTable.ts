@@ -46,7 +46,6 @@ export function useGolfTable(playerCount: number, persist = false, resumeId?: st
   const [game, setGame] = useState(() => saved?.game ?? createGame(playerCount));
   const [stage, setStage] = useState<Stage>(saved?.stage ?? "dealing");
   const [motion, setMotion] = useState<TableMotion | null>(saved?.motion ?? null);
-  const [openingBusy, setOpeningBusy] = useState(saved?.openingBusy ?? false);
   const [pickerTick, setPickerTick] = useState(saved?.pickerTick ?? 0);
   const [queuedAction, setQueuedAction] = useState<QueuedTurnAction | null>(saved?.queuedAction ?? null);
   const queued = useRef(queuedAction);
@@ -63,8 +62,8 @@ export function useGolfTable(playerCount: number, persist = false, resumeId?: st
   }, []);
 
   useEffect(() => {
-    if (persist) saveLocalGame({ game, stage, motion, openingBusy, pickerTick, queuedAction });
-  }, [persist, game, stage, motion, openingBusy, pickerTick, queuedAction]);
+    if (persist) saveLocalGame({ game, stage, motion, pickerTick, queuedAction });
+  }, [persist, game, stage, motion, pickerTick, queuedAction]);
 
   useEffect(() => {
     if (stage !== "dealing") return;
@@ -72,12 +71,6 @@ export function useGolfTable(playerCount: number, persist = false, resumeId?: st
     const timer = window.setTimeout(() => setStage("opening"), DEAL_MS);
     return () => { clearTimeout(fan); clearTimeout(timer); };
   }, [stage]);
-
-  useEffect(() => {
-    if (!openingBusy) return;
-    const timer = window.setTimeout(() => setOpeningBusy(false), FLIP_MS);
-    return () => clearTimeout(timer);
-  }, [openingBusy]);
 
   useEffect(() => {
     if (stage !== "opening" || game.players[0].cards.filter(card => card.faceUp).length !== 2) return;
@@ -183,7 +176,6 @@ export function useGolfTable(playerCount: number, persist = false, resumeId?: st
     reveal(index: number) {
       if (stage !== "opening" || !canOpen(game, index)) return;
       setGame(current => openCard(current, index));
-      setOpeningBusy(true);
       sound.current("flip");
     },
     draw(source: DrawSource) {

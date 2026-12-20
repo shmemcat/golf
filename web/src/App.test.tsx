@@ -11,7 +11,6 @@ import { MemoryRouter } from "react-router-dom";
 import { App, Providers } from "./App";
 import { vi, expect, it, beforeEach } from "vitest";
 import { createGame } from "@/game/engine";
-import { readResults, recordResult } from "@/lib/results";
 import { statisticsFixture } from "@/test/golfFixtures";
 import { useAuth } from "@/context/AuthContext";
 const account = {
@@ -174,18 +173,14 @@ it("deletes through the shared service with fresh CSRF and clears only the delet
   mockAccountDialog();
   current = account;
   const game = createGame(2);
-  const completed = {
-    ...game,
-    phase: "game-over" as const,
-    hole: 9,
-    players: game.players.map((player, seat) => ({
-      ...player,
-      score: seat ? 18 : -9,
-    })),
-    history: Array.from({ length: 9 }, () => [-1, 2]),
-  };
-  recordResult(completed, account.id);
-  recordResult(completed, "another-golfer");
+  const legacyResult = JSON.stringify([{
+    id: game.id,
+    finishedAt: new Date().toISOString(),
+    scores: [-9, 18],
+    holes: Array(9).fill(-1),
+  }]);
+  localStorage.setItem(`golf.results.v1:${account.id}`, legacyResult);
+  localStorage.setItem("golf.results.v1:another-golfer", legacyResult);
   const user = userEvent.setup();
   open("/user");
   await user.click(
@@ -201,8 +196,8 @@ it("deletes through the shared service with fresh CSRF and clears only the delet
     "Account deleted."
   );
   expect(current).toBeNull();
-  expect(readResults(account.id)).toEqual([]);
-  expect(readResults("another-golfer")).toHaveLength(1);
+  expect(localStorage.getItem(`golf.results.v1:${account.id}`)).toBeNull();
+  expect(JSON.parse(localStorage.getItem("golf.results.v1:another-golfer")!)).toHaveLength(1);
   expect(mutations).toEqual([{ path: "/delete", csrf: "csrf-2" }]);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(JSON.stringify(localStorage)).not.toContain("delete-password");
@@ -501,18 +496,14 @@ it("saves the Golf opt-in on the account and restores it when revisiting Options
 it("shows real scores and earned badges, saves profile edits, and keeps another account's results private", async () => {
   savedGames = 1;
   const game = createGame(2);
-  recordResult(
-    {
-      ...game,
-      phase: "game-over",
-      hole: 9,
-      players: game.players.map((player, seat) => ({
-        ...player,
-        score: seat ? 18 : -9,
-      })),
-      history: Array.from({ length: 9 }, () => [-1, 2]),
-    },
-    account.id
+  localStorage.setItem(
+    `golf.results.v1:${account.id}`,
+    JSON.stringify([{
+      id: game.id,
+      finishedAt: new Date().toISOString(),
+      scores: [-9, 18],
+      holes: Array(9).fill(-1),
+    }])
   );
   current = account;
   const user = userEvent.setup();

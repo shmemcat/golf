@@ -1,26 +1,13 @@
 """Per-player creation and unfinished-game limits for this single worker."""
 
 import time
-import uuid
-from flask import current_app, jsonify, request
+from flask import current_app, jsonify
 
 
 class GameLimit(ValueError):
     def __init__(self, message, code="GAME_LIMIT", status=409):
         super().__init__(message)
         self.code, self.status = code, status
-
-
-def principal(user_id=None):
-    if user_id:
-        return f"account:{user_id}"
-    cookie = current_app.name + "_game_guest"
-    key = request.cookies.get(cookie)
-    if key and len(key) == 32 and all(c in "0123456789abcdef" for c in key):
-        return "guest:" + key
-    # Socket clients share their handshake environ until they reconnect.
-    key = request.environ.setdefault("games.limit_guest", uuid.uuid4().hex)
-    return "guest:" + key
 
 
 def ensure_capacity(count, *, player=None):
@@ -59,28 +46,17 @@ def register_limits(app):
             response.headers["Retry-After"] = "60"
         return response, error.status
 
-    @app.after_request
-    def guest_cookie(response):
-        key = request.environ.get("games.limit_guest")
-        if key:
-            response.set_cookie(
-                app.name + "_game_guest",
-                key,
-                httponly=True,
-                secure=app.config.get("CARDS_PUBLIC_URL", "").startswith("https:"),
-                samesite="Lax",
-                max_age=365 * 86400,
-            )
-        return response
-
 
 def open_games(key):
     from .models import Room
 
+    rows = Room.query.filter(
+        Room.data["_storage_pruned"].as_boolean().is_not(True),
+        Room.data["closed"].as_boolean().is_not(True),
+        Room.data[("game", "phase")].as_string().is_not(None),
+        Room.data[("game", "phase")].as_string() != "game-over",
+    ).all()
     return sum(
-        bool(row.data.get("game"))
-        and not row.data.get("closed")
-        and row.data["game"]["phase"] != "game-over"
-        and any(p["actor"] == key and not p.get("left") for p in row.data["seats"])
-        for row in Room.query
+        any(p["actor"] == key and not p.get("left") for p in row.data["seats"])
+        for row in rows
     )

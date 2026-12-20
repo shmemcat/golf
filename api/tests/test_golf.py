@@ -2,6 +2,7 @@ import copy
 import time
 import uuid
 from datetime import datetime, timedelta
+from golf_server.time_utils import utcnow
 import pytest
 from golf_server import engine
 from golf_server.application import create_app
@@ -465,7 +466,7 @@ def test_results_are_account_owned_once_separated_global_and_durable(app, client
 def test_monthly_rankings_and_deletion_no_resurrection(app, clients):
     person = clients(1); value = create(person); code = value['code']; complete(app, code, [-1000, 1000])
     with app.app_context():
-        row = Result.query.one(); row.completed_at = datetime.utcnow().replace(day=1) - timedelta(days=1); db.session.commit()
+        row = Result.query.one(); row.completed_at = utcnow().replace(day=1) - timedelta(days=1); db.session.commit()
     data = person.get('/api/golf/leaderboard?mode=bot').json
     assert data['monthly'] == [] and len(data['all_time']) == 1
     path = '/_internal/games/v1/golf/delete-user'

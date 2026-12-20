@@ -5,7 +5,7 @@ import json
 import secrets
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import timezone
 from flask import request
 from . import engine
 from .extensions import db
@@ -13,6 +13,7 @@ from .models import Room, Event, DeletedUser
 from .statistics import save_results, count_hole
 from .storage_cleanup import CLEANUP_INTERVAL_SECONDS, cleanup_closed_games, mark_terminal
 from .game_limits import check_creation, ensure_capacity, open_games
+from .time_utils import utcnow
 
 BOT_NAMES = ("Clover", "Birdie", "Sunny", "Maple", "Robin")
 NAMESPACE = "/golf"
@@ -38,6 +39,7 @@ class GolfRuntime:
         self.started_at = time.time()
         self.empty_lobbies = {}
         self.lobby_departures = {}
+        self.claimed_guests = {}
         self.next_storage_cleanup = time.monotonic() + CLEANUP_INTERVAL_SECONDS
 
     def cleanup_storage(self, now=None):
@@ -196,10 +198,14 @@ class GolfRuntime:
     def active_rooms(self, actor):
         with self.lock:
             rooms = []
-            for row in Room.query.order_by(Room.updated_at.desc(), Room.code).all():
+            rows = Room.query.filter(
+                Room.data["_storage_pruned"].as_boolean().is_not(True),
+                Room.data["closed"].as_boolean().is_not(True),
+                Room.data[("game", "phase")].as_string().is_not(None),
+                Room.data[("game", "phase")].as_string() != "game-over",
+            ).order_by(Room.updated_at.desc(), Room.code).all()
+            for row in rows:
                 data = row.data
-                if data.get("closed") or not data.get("game") or data["game"]["phase"] == "game-over":
-                    continue
                 try:
                     self.seat(data, actor["key"])
                     rooms.append(self.state(actor, data["code"]))
@@ -208,10 +214,23 @@ class GolfRuntime:
                         raise
             return rooms
 
+    def _clear_claimed_guest(self, guest_key):
+        for pair in [pair for pair in self.claimed_guests if pair[1] == guest_key]:
+            self.claimed_guests.pop(pair, None)
+
     def transfer_guest_lobbies(self, actor, guest_key):
         """Claim only waiting seats owned by this browser's signed guest cookie."""
         with self.lock:
-            for row in Room.query.filter(Room.data["mode"].as_string() == "multiplayer").all():
+            pair = (actor["key"], guest_key)
+            if pair in self.claimed_guests:
+                return
+            rows = Room.query.filter(
+                Room.data["_storage_pruned"].as_boolean().is_not(True),
+                Room.data["closed"].as_boolean().is_not(True),
+                Room.data["mode"].as_string() == "multiplayer",
+                Room.data[("game", "phase")].as_string().is_(None),
+            ).all()
+            for row in rows:
                 data = copy.deepcopy(row.data)
                 if data.get("closed") or data.get("game"):
                     continue
@@ -242,6 +261,9 @@ class GolfRuntime:
                 self.save(row, data, "signed_in")
                 for sid in old_sids:
                     self.socketio.server.disconnect(sid, namespace=NAMESPACE)
+            if len(self.claimed_guests) >= 4096:
+                self.claimed_guests.pop(next(iter(self.claimed_guests)))
+            self.claimed_guests[pair] = True
 
     def record_completed_holes(self, data):
         """Archive only finished boards; never include a live hole's hidden cards."""
@@ -272,7 +294,7 @@ class GolfRuntime:
         mark_terminal(data)
         data["revision"] += 1
         row.data = copy.deepcopy(data)
-        row.updated_at = datetime.utcnow()
+        row.updated_at = utcnow()
         if data.get("game"):
             db.session.add(Event(game_id=data["game"]["id"], revision=data["revision"], seat=seat, kind=kind, detail=detail or {}))
         db.session.add(row)
@@ -355,9 +377,12 @@ class GolfRuntime:
         if not isinstance(request_id, str) or not 8 <= len(request_id) <= 64:
             raise Rejected("A game request ID is required.")
         with self.lock:
-            for row in Room.query.all():
-                if row.data.get("createRequest") == [actor["key"], request_id]:
-                    return self.state(actor, row.code)
+            existing = Room.query.filter(
+                Room.data[("createRequest", 0)].as_string() == actor["key"],
+                Room.data[("createRequest", 1)].as_string() == request_id,
+            ).first()
+            if existing is not None:
+                return self.state(actor, existing.code)
             check_creation(actor["key"], open_games(actor["key"]))
             code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(6))
             while db.session.get(Room, code):
@@ -367,6 +392,8 @@ class GolfRuntime:
             if mode == "bot":
                 self.fill_bots(data)
                 self.begin(data)
+            elif actor["key"].startswith("guest:"):
+                self._clear_claimed_guest(actor["key"])
             row = Room(code=code, data=data)
             self.save(row, data, "created")
             return self.view(data, actor["key"])
@@ -429,6 +456,8 @@ class GolfRuntime:
             if not data["seats"]:
                 data["host"] = actor["key"]
             data["seats"].append(self.person(actor, name))
+            if actor["key"].startswith("guest:"):
+                self._clear_claimed_guest(actor["key"])
             self.save(row, data, "joined")
             return self.view(data, actor["key"])
 
@@ -443,12 +472,17 @@ class GolfRuntime:
             self.spectators.pop(sid, None)
             if sid in self.connections and self.connections[sid][0] != row.code:
                 self.disconnect(sid)
+            was_connected = any(c == row.code and k == actor["key"] for c, k in self.connections.values())
             self.connections[sid] = (row.code, actor["key"])
             self.empty_lobbies.pop(row.code, None)
             self.lobby_departures.pop((row.code, actor["key"]), None)
             data = copy.deepcopy(row.data)
-            self.refresh_appearance(data, actor)
-            self.save(row, data, "connected")
+            if self.refresh_appearance(data, actor):
+                self.save(row, data, "appearance")
+            elif not was_connected:
+                self.publish(data)
+            else:
+                self.socketio.emit("golf:state", self.view(data, actor["key"]), to=sid, namespace=NAMESPACE)
             return self.view(data, actor["key"])
 
     def disconnect(self, sid):
@@ -456,10 +490,12 @@ class GolfRuntime:
             self.spectators.pop(sid, None)
             previous = self.connections.pop(sid, None)
             if previous:
-                row = db.session.get(Room, previous[0])
+                code, actor_key = previous
+                row = db.session.get(Room, code)
                 if row:
-                    self.save(row, copy.deepcopy(row.data), "disconnected")
-                    self.schedule_lobby_disconnect(row.code, previous[1])
+                    if not any(c == code and k == actor_key for c, k in self.connections.values()):
+                        self.publish(copy.deepcopy(row.data))
+                    self.schedule_lobby_disconnect(row.code, actor_key)
 
     def schedule_lobby_disconnect(self, code, actor_key):
         row = db.session.get(Room, code)
@@ -635,7 +671,7 @@ class GolfRuntime:
                     data["seats"].pop(seat)
                     if data["host"] == actor["key"] and data["seats"]:
                         data["host"] = data["seats"][0]["actor"]
-                receipts.append(action_id)
+                data["receipts"].pop(actor["key"], None)
                 self.save(row, data, "left", seat)
                 return {"left": True}
             if action == "start":
@@ -847,9 +883,11 @@ class GolfRuntime:
             if not self.recovered:
                 # Waiting lobbies also need recovery, including older rooms
                 # saved before lobby disconnect clocks existed.
-                for row in Room.query.filter(Room.data["mode"].as_string() == "multiplayer").all():
-                    if row.data.get("closed"):
-                        continue
+                for row in Room.query.filter(
+                    Room.data["_storage_pruned"].as_boolean().is_not(True),
+                    Room.data["closed"].as_boolean().is_not(True),
+                    Room.data["mode"].as_string() == "multiplayer",
+                ).all():
                     data = copy.deepcopy(row.data)
                     if (not data.get("game") or data["game"]["phase"] == "game-over") and row.updated_at.replace(tzinfo=timezone.utc).timestamp() < self.started_at and not any(value[0] == row.code for value in self.connections.values()):
                         data.update(closed=True, stage="closed", next=None, motion=None)
@@ -857,8 +895,15 @@ class GolfRuntime:
                     if data != row.data:
                         self.save(row, data, "recovered")
                 self.recovered = True
-            rows = Room.query.filter(db.or_(Room.data["next"]["at"].as_float() <= now, Room.data["inactivityAt"].as_float() <= now,
-                                           Room.data["lobbyDisconnectAt"].as_float() <= now)).order_by(Room.updated_at).limit(100).all()
+            rows = Room.query.filter(
+                Room.data["_storage_pruned"].as_boolean().is_not(True),
+                Room.data["closed"].as_boolean().is_not(True),
+                db.or_(
+                    Room.data[("next", "at")].as_float() <= now,
+                    Room.data["inactivityAt"].as_float() <= now,
+                    Room.data["lobbyDisconnectAt"].as_float() <= now,
+                ),
+            ).order_by(Room.updated_at).limit(100).all()
             for row in rows:
                 db.session.refresh(row)
                 data = copy.deepcopy(row.data)

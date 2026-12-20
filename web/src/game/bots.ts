@@ -3,8 +3,29 @@ import { RANKS, cardValue } from "./cards";
 import type { DrawSource, Game } from "./engine";
 
 const VALUES = RANKS.map(cardValue);
+const FULL_COUNTS: readonly number[] = RANKS.map(() => 8);
+const BLOCK_LEFT = [0, 1, 3, 4] as const;
+const BLOCK_RIGHT = [1, 2, 4, 5] as const;
+const BLOCK_ALL = [0, 1, 2, 3, 4, 5] as const;
+const BOARD_STRIDE = 1 << 24;
 type Board = readonly number[];
 type Counts = readonly number[];
+
+function boardKey(board: Board): number {
+  return (board[0] + 1)
+    | ((board[1] + 1) << 4)
+    | ((board[2] + 1) << 8)
+    | ((board[3] + 1) << 12)
+    | ((board[4] + 1) << 16)
+    | ((board[5] + 1) << 20);
+}
+
+interface CountStats {
+  effective: Counts;
+  total: number;
+  mean: number;
+  hiddenCol: number;
+}
 
 export class BotPolicy {
   private readonly boards: Board[];
@@ -14,10 +35,15 @@ export class BotPolicy {
   private readonly chaseBlocks: boolean;
   private readonly counts: Counts;
   private readonly continuation: number;
-  private readonly expectedCache = new Map<string, number>();
+  private nextCountsId = 0;
+  private readonly countsIds = new Map<Counts, number>();
+  private readonly afterDrawCache = new Map<number, Counts>();
+  private readonly chancesCache = new Map<number, [number, number][]>();
+  private readonly statsCache = new Map<number, CountStats>();
+  private readonly expectedCache = new Map<number, number>();
   private readonly penaltyCache = new Map<string, number>();
-  private readonly valueCache = new Map<string, number>();
-  private readonly discardCostCache = new Map<string, number>();
+  private readonly valueCache = new Map<number, number>();
+  private readonly discardCostCache = new Map<number, number>();
 
   constructor(game: Game, botName?: string) {
     this.boards = game.players.map(player => player.cards.map(cell => cell.faceUp ? RANKS.indexOf(cell.card.rank) : -1));
@@ -35,37 +61,97 @@ export class BotPolicy {
       .map(board => Math.min(1, board.filter(rank => rank < 0).length / 2))) * 0.75;
   }
 
+  private countsId(counts: Counts): number {
+    let id = this.countsIds.get(counts);
+    if (id === undefined) {
+      id = this.nextCountsId++;
+      this.countsIds.set(counts, id);
+    }
+    return id;
+  }
+
   private replace(board: Board, index: number, rank: number): Board {
-    return board.map((current, i) => i === index ? rank : current);
+    const next = board.slice();
+    next[index] = rank;
+    return next;
   }
 
   private chances(counts: Counts): [number, number][] {
-    const total = counts.reduce((sum, count) => sum + count, 0);
-    return total ? counts.flatMap((count, rank) => count ? [[rank, count / total] as [number, number]] : [])
-      : RANKS.map((_, rank) => [rank, 1 / RANKS.length]);
+    const cid = this.countsId(counts);
+    const cached = this.chancesCache.get(cid);
+    if (cached !== undefined) return cached;
+    let total = 0;
+    for (let i = 0; i < counts.length; i++) total += counts[i];
+    const result: [number, number][] = [];
+    if (total) {
+      for (let rank = 0; rank < counts.length; rank++) {
+        if (counts[rank]) result.push([rank, counts[rank] / total]);
+      }
+    } else {
+      for (let rank = 0; rank < RANKS.length; rank++) result.push([rank, 1 / RANKS.length]);
+    }
+    this.chancesCache.set(cid, result);
+    return result;
   }
 
   private afterDraw(counts: Counts, rank: number): Counts {
-    return counts.map((count, i) => i === rank ? Math.max(0, count - 1) : count);
+    const key = this.countsId(counts) * 16 + rank;
+    const cached = this.afterDrawCache.get(key);
+    if (cached !== undefined) return cached;
+    const next = counts[rank] === 0 ? counts : counts.map((count, i) => i === rank ? count - 1 : count);
+    this.afterDrawCache.set(key, next);
+    return next;
+  }
+
+  private countStats(counts: Counts): CountStats {
+    const cid = this.countsId(counts);
+    const cached = this.statsCache.get(cid);
+    if (cached !== undefined) return cached;
+    let total = 0;
+    for (let i = 0; i < counts.length; i++) total += counts[i];
+    const effective = total ? counts : FULL_COUNTS;
+    if (!total) total = 104;
+    let sumValues = 0;
+    let pairReduction = 0;
+    for (let rank = 0; rank < effective.length; rank++) {
+      const count = effective[rank];
+      sumValues += count * VALUES[rank];
+      if (total > 1 && rank !== 1) pairReduction += 2 * VALUES[rank] * count * (count - 1) / (total * (total - 1));
+    }
+    const mean = sumValues / total;
+    const stats: CountStats = { effective, total, mean, hiddenCol: 2 * mean - pairReduction };
+    this.statsCache.set(cid, stats);
+    return stats;
   }
 
   private expected(board: Board, originalCounts: Counts): number {
-    const key = `${board}|${originalCounts}`;
+    const key = this.countsId(originalCounts) * BOARD_STRIDE + boardKey(board);
     const cached = this.expectedCache.get(key);
     if (cached !== undefined) return cached;
-    let counts = originalCounts;
-    let total = counts.reduce((sum, count) => sum + count, 0);
-    if (!total) { counts = RANKS.map(() => 8); total = 104; }
-    const mean = counts.reduce((sum, count, rank) => sum + count * VALUES[rank], 0) / total;
-    const matching = (indices: number[]): number => {
-      const known = new Set(indices.map(index => board[index]).filter(rank => rank >= 0));
-      if (known.size > 1) return 0;
-      const hidden = indices.filter(index => board[index] < 0).length;
-      let probability = 0;
-      for (const rank of known.size ? known : RANKS.map((_, i) => i)) {
+    const { effective, total, mean, hiddenCol } = this.countStats(originalCounts);
+    const matching = (indices: readonly number[]): number => {
+      let known = -1;
+      let hidden = 0;
+      for (let i = 0; i < indices.length; i++) {
+        const rank = board[indices[i]];
+        if (rank < 0) hidden++;
+        else if (known < 0) known = rank;
+        else if (rank !== known) return 0;
+      }
+      if (known >= 0) {
         let chance = 1;
+        const base = effective[known];
         for (let offset = 0; offset < hidden; offset++) {
-          chance *= total > offset ? Math.max(0, counts[rank] - offset) / (total - offset) : 0;
+          chance *= total > offset ? Math.max(0, base - offset) / (total - offset) : 0;
+        }
+        return chance;
+      }
+      let probability = 0;
+      for (let rank = 0; rank < RANKS.length; rank++) {
+        let chance = 1;
+        const base = effective[rank];
+        for (let offset = 0; offset < hidden; offset++) {
+          chance *= total > offset ? Math.max(0, base - offset) / (total - offset) : 0;
         }
         probability += chance;
       }
@@ -77,33 +163,38 @@ export class BotPolicy {
       const bottom = board[column + 3];
       if (top >= 0 && bottom >= 0) score += top === bottom && top !== 1 ? 0 : VALUES[top] + VALUES[bottom];
       else if (top >= 0 || bottom >= 0) {
-        const rank = Math.max(top, bottom);
-        score += VALUES[rank] + mean - (rank !== 1 ? 2 * VALUES[rank] * counts[rank] / total : 0);
+        const rank = top >= 0 ? top : bottom;
+        score += VALUES[rank] + mean - (rank !== 1 ? 2 * VALUES[rank] * effective[rank] / total : 0);
       } else {
-        const pairReduction = total > 1 ? counts.reduce((sum, count, rank) => rank === 1 ? sum
-          : sum + 2 * VALUES[rank] * count * (count - 1) / (total * (total - 1)), 0) : 0;
-        score += 2 * mean - pairReduction;
+        score += hiddenCol;
       }
     }
     // A block replaces two zero-point pairs with -20; twos earn the same extra -20.
-    score -= 20 * (matching([0, 1, 3, 4]) + matching([1, 2, 4, 5]) - matching([0, 1, 2, 3, 4, 5]));
+    score -= 20 * (matching(BLOCK_LEFT) + matching(BLOCK_RIGHT) - matching(BLOCK_ALL));
     this.expectedCache.set(key, score);
     return score;
   }
 
   private penalty(score: number, counts: Counts): number {
-    const key = `${score}|${counts}`;
+    const key = `${score}|${this.countsId(counts)}`;
     const cached = this.penaltyCache.get(key);
     if (cached !== undefined) return cached;
     let safe = 1;
+    const drawChances = this.chances(counts);
     this.boards.forEach((board, seat) => {
       if (seat === this.seat) return;
       // Give each opponent their final deck draw and best scoring replacement.
+      let hiddenCount = 0;
+      for (let i = 0; i < 6; i++) if (board[i] < 0) hiddenCount++;
+      const spread = 5 * Math.sqrt(hiddenCount);
       let risk = 0;
-      for (const [rank, chance] of this.chances(counts)) {
+      for (const [rank, chance] of drawChances) {
         const after = this.afterDraw(counts, rank);
-        const best = Math.min(this.expected(board, after), ...board.map((_, i) => this.expected(this.replace(board, i, rank), after)));
-        const spread = 5 * Math.sqrt(board.filter(rank => rank < 0).length);
+        let best = this.expected(board, after);
+        for (let i = 0; i < 6; i++) {
+          const candidate = this.expected(this.replace(board, i, rank), after);
+          if (candidate < best) best = candidate;
+        }
         risk += chance * (spread ? Math.max(0, Math.min(1, 0.5 + (score - best) / (2 * spread))) : Number(best <= score));
       }
       safe *= 1 - risk;
@@ -114,7 +205,7 @@ export class BotPolicy {
   }
 
   private value(board: Board, counts: Counts): number {
-    const key = `${board}|${counts}`;
+    const key = this.countsId(counts) * BOARD_STRIDE + boardKey(board);
     const cached = this.valueCache.get(key);
     if (cached !== undefined) return cached;
     const score = this.expected(board, counts);
@@ -125,7 +216,11 @@ export class BotPolicy {
       let future = 0;
       for (const [rank, chance] of this.chances(counts)) {
         const after = this.afterDraw(counts, rank);
-        const best = Math.min(this.expected(board, after), ...board.map((_, i) => this.expected(this.replace(board, i, rank), after)));
+        let best = this.expected(board, after);
+        for (let i = 0; i < 6; i++) {
+          const candidate = this.expected(this.replace(board, i, rank), after);
+          if (candidate < best) best = candidate;
+        }
         future += chance * best;
       }
       result += this.continuation * (future - score);
@@ -153,7 +248,7 @@ export class BotPolicy {
   }
 
   private discardCost(rank: number, counts: Counts): number {
-    const key = `${rank}|${counts}`;
+    const key = this.countsId(counts) * 16 + rank;
     const cached = this.discardCostCache.get(key);
     if (cached !== undefined) return cached;
     const board = this.nextBoard;

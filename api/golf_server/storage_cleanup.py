@@ -2,10 +2,11 @@
 
 import copy
 import time
-from datetime import datetime, timezone
+from datetime import timezone
 
 from .extensions import db
 from .models import DeletedUser, Event, Result, Room
+from .time_utils import utcfromtimestamp
 
 RETENTION_SECONDS = 24 * 60 * 60
 CLEANUP_INTERVAL_SECONDS = 60 * 60
@@ -125,13 +126,14 @@ def cleanup_closed_games(runtime, now=None, *, room_limit=200, event_limit=10000
         retired += 1
     # Old matches may have been replaced by a rematch, or removed by a previous
     # release. Their diagnostic events are also eligible, but live games are not.
-    query = Event.query.filter(Event.created_at <= datetime.utcfromtimestamp(cutoff))
+    cutoff_at = utcfromtimestamp(cutoff)
+    query = Event.query.filter(Event.created_at <= cutoff_at)
     if protected_ids:
         query = query.filter(~Event.game_id.in_(protected_ids))
     # Wait a full day after the last event, rather than pruning early moves
     # immediately when a long-running match ends or starts a rematch.
     recent_games = db.session.query(Event.game_id).filter(
-        Event.created_at > datetime.utcfromtimestamp(cutoff)
+        Event.created_at > cutoff_at
     )
     query = query.filter(~Event.game_id.in_(recent_games))
     ids = [event.id for event in query.order_by(Event.id).limit(event_limit)]

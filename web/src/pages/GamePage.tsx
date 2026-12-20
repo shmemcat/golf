@@ -29,7 +29,6 @@ import { useAuth } from "@/context/AuthContext";
 import { useSound } from "@/context/SoundContext";
 import { FLIP_MS, useGolfTable } from "@/hooks/useGolfTable";
 import { useInactivityNudge } from "@/hooks/useInactivityNudge";
-import { useGameResults } from "@/hooks/useGameResults";
 import { seatOffset, useTableauNavigation } from "@/hooks/useTableauNavigation";
 import { completedHoleRecords, type GolfCard } from "@/game/engine";
 import { BOT_NAMES, SEAT_LAYOUTS } from "@/game/seats";
@@ -433,9 +432,7 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
 function GolfTable({ count, selection }: { count: number; selection: SelectionStyle }) {
   const [params] = useSearchParams();
   const table = useGolfTable(count, true, params.get("game") ?? undefined, params.has("new"));
-  const result = useGameResults(table.game);
-  return <GolfTableView count={count} selection={selection} table={table}
-    resultNotice={result.error && <p role="alert" className="inline-error">{result.error}{" "}<button type="button" className="link" onClick={result.retry}>Try again</button></p>} />;
+  return <GolfTableView count={count} selection={selection} table={table} />;
 }
 
 export default function GamePage() {

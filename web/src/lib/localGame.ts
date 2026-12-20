@@ -8,7 +8,7 @@ export interface LocalGame {
   stage: Stage;
   motion: TableMotion | null;
   pickerTick: number;
-  openingBusy: boolean;
+  openingBusy?: boolean;
   queuedAction?: QueuedTurnAction | null;
 }
 
@@ -123,7 +123,7 @@ export function readLocalGame(id?: string): LocalGame | null {
     ].includes(stage) ||
     !Number.isInteger(pickerTick) ||
     pickerTick < 0 ||
-    typeof openingBusy !== "boolean" ||
+    (openingBusy !== undefined && typeof openingBusy !== "boolean") ||
     (motion !== null &&
       (!motion ||
         !card(motion.card) ||

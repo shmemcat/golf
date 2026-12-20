@@ -166,6 +166,19 @@ it("does not rebase an old click onto a newer board or retry a stale decision", 
   expect(room.error).toBe("The table changed.");
 });
 
+it("keeps command reference stable across non-state updates", async () => {
+  const lobby: RoomState = { ...roomFixture(), game: null, stage: "lobby" };
+  transport.reply = { ok: true, state: lobby };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => path === "/api/account/session"
+    ? response({ user: null, csrf_token: "shared" }) : response({ state: lobby })));
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await waitFor(() => expect(room.connected).toBe(true));
+  const initialCommand = room.command;
+  act(() => transport.sockets.at(-1).handlers.disconnect());
+  expect(room.connected).toBe(false);
+  expect(room.command).toBe(initialCommand);
+});
+
 it("recovers with backoff instead of hanging when socket auth fails on reconnect", async () => {
   vi.useFakeTimers();
   try {

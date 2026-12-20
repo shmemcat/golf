@@ -2,12 +2,11 @@
 
 import copy
 import time
-from datetime import datetime
-
 from golf_server.extensions import db
 from golf_server.models import AchievementUnlock, Event, Result, Room
 from golf_server.statistics import account_statistics, save_results
 from golf_server.storage_cleanup import RETENTION_SECONDS
+from golf_server.time_utils import utcfromtimestamp
 from test_golf import action, create, state
 
 
@@ -19,9 +18,9 @@ def finish(app, code, when):
         next=None, motion=None, _finished_at=when, _finished_game=data["game"]["id"]
     )
     save_results(data, terminal=True)
-    row.data, row.updated_at = data, datetime.utcfromtimestamp(when)
+    row.data, row.updated_at = data, utcfromtimestamp(when)
     Event.query.filter_by(game_id=data["game"]["id"]).update(
-        {"created_at": datetime.utcfromtimestamp(when)}
+        {"created_at": utcfromtimestamp(when)}
     )
     db.session.commit()
     return data["game"]["id"]
@@ -74,9 +73,9 @@ def test_old_unfinished_and_unarchived_results_keep_their_boards_and_logs(app, c
         active = db.session.get(Room, live)
         active_id = active.data["game"]["id"]
         before = copy.deepcopy(active.data)
-        active.updated_at = datetime.utcfromtimestamp(old)
+        active.updated_at = utcfromtimestamp(old)
         Event.query.filter_by(game_id=active_id).update(
-            {"created_at": datetime.utcfromtimestamp(old)}
+            {"created_at": utcfromtimestamp(old)}
         )
         db.session.commit()
         assert app.extensions["cleanup_storage"](now) == {
@@ -100,7 +99,7 @@ def test_orphan_logs_are_batched_and_recent_matches_keep_all_moves(app, clients)
                     revision=index,
                     kind="draw",
                     detail={},
-                    created_at=datetime.utcfromtimestamp(
+                    created_at=utcfromtimestamp(
                         now - (RETENTION_SECONDS + 10 if index != 3 else 10)
                     ),
                 )

@@ -45,7 +45,7 @@ it("restores an opening flip without blocking the second card or losing the firs
   tick(DEAL_MS);
   act(() => first.result.current.reveal(0));
   const id = first.result.current.game.id;
-  expect(readLocalGame()?.openingBusy).toBe(true);
+  expect(readLocalGame()?.game.players[0].cards[0].faceUp).toBe(true);
   first.unmount();
   const resumed = renderHook(() => useGolfTable(3, true));
   expect(resumed.result.current.game.id).toBe(id);

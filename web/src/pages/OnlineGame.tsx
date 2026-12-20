@@ -7,13 +7,12 @@ import { LobbyRoom } from "@/components/LobbyRoom";
 import { useGolfRoom } from "@/hooks/useGolfRoom";
 import { useAuth } from "@/context/AuthContext";
 import { useServerGolfTable } from "@/hooks/useServerGolfTable";
-import { golfGet, golfPost, newRequestId, type RoomState } from "@/lib/golfApi";
+import { golfPost, newRequestId, type RoomState } from "@/lib/golfApi";
 import { selectionStyle, type SelectionStyle } from "@/game/selectionStyles";
 import { GolfTableView } from "./GamePage";
 import "@/styles/online.css";
 
 export function ServerBotGame({ count, selection }: { count: number; selection: SelectionStyle }) {
-  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const code = params.get("room")?.toUpperCase();
   const requestId = useRef(newRequestId());
@@ -32,7 +31,7 @@ export function ServerBotGame({ count, selection }: { count: number; selection: 
       }
     })().catch(e => { if (alive) setError(e.message); });
     return () => { alive = false; };
-  }, [code, count, setParams, attempt, navigate]);
+  }, [code, count, setParams, attempt]);
   return code ? <ConnectedGame key={code} code={code} selection={selection} initialState={createdRoom} botGame />
     : <BotTableLoading error={error} retry={() => setAttempt(n => n + 1)} />;
 }

@@ -12,7 +12,7 @@
     "build": "npm --prefix web run build",
     "test": "npm --prefix web run test:run",
     "api:install": "uv sync --project api --locked --extra dev",
-    "test:api": "uv run --directory api python -m pytest",
+    "test:api": "uv run --directory api --locked --extra dev python -m pytest",
     "test:online": "node --test scripts/online.test.mjs",
     "test:accounts": "node --test scripts/shared-accounts.test.mjs",
     "preview": "npm --prefix web run preview",
