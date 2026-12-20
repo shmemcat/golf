@@ -15,7 +15,13 @@ export function useTableauNavigation(count: number, target: number) {
   const gesture = useRef<{ x: number; y: number; id: number } | null>(null);
   const suppressClick = useRef(false);
   const cycled = mobile && count >= 4;
-  const viewedSeat = following ? target : browsedSeat;
+  const safeTarget = count > 0 ? Math.min(Math.max(target, 0), count - 1) : 0;
+  const safeBrowsed = count > 0 ? Math.min(Math.max(browsedSeat, 0), count - 1) : 0;
+  const viewedSeat = following ? safeTarget : safeBrowsed;
+
+  useEffect(() => {
+    if (count > 0 && browsedSeat >= count) setBrowsedSeat(count - 1);
+  }, [count, browsedSeat]);
 
   useEffect(() => {
     const media = window.matchMedia(MOBILE_TABLE_QUERY);

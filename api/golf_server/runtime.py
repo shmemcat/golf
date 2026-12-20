@@ -118,7 +118,10 @@ class GolfRuntime:
         context = [data["code"], data["seats"][seat]["actor"], action]
         if action == "leave":
             pass  # Leaving remains valid while the game continues.
-        elif action in ("start", "close"):
+        elif action == "start":
+            roster = [p["actor"] for p in data["seats"] if not p.get("left")]
+            context += [data["host"], data.get("closed", False), game["id"] if game else None, roster]
+        elif action == "close":
             context += [data["host"], data.get("closed", False), game["id"] if game else None]
         else:
             # A late Next Hole click still refers to this player's completed
@@ -761,6 +764,8 @@ class GolfRuntime:
             data.update(closed=True, closedReason="one_player" if humans else "empty", stage="closed", next=None, motion=None)
 
     def closed_message(self, data):
+        if data.get("closedReason") == "completed":
+            return "This game has finished. Start a new game to play again."
         if data.get("closedReason") == "one_player":
             return "Everyone else conceded. This game has closed."
         if data.get("closedReason") == "empty":
@@ -820,7 +825,8 @@ class GolfRuntime:
             if game and not finished:
                 save_results(data, cancelled=True)
             if not humans or game:
-                data.update(closed=True, closedReason="one_player" if humans else "empty", stage="closed", next=None, motion=None)
+                reason = "empty" if not humans else ("completed" if finished else "one_player")
+                data.update(closed=True, closedReason=reason, stage="closed", next=None, motion=None)
             return
         if not game or finished:
             return

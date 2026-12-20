@@ -8,7 +8,7 @@ import { DEAL_MS, FLIP_MS, FLIGHT_MS } from "@/hooks/useGolfTable";
 import type { useGolfTable } from "@/hooks/useGolfTable";
 import { createGame, discardDraw, drawCard, nextHole, openCard, openOpponents, startPlay, turnUpDeck, type Game, type Rank } from "@/game/engine";
 import { readResults } from "@/lib/results";
-import { readLocalGame } from "@/lib/localGame";
+import { readLocalGame, saveLocalGame } from "@/lib/localGame";
 import { BOT_NAMES } from "@/game/seats";
 
 beforeEach(() => {
@@ -510,3 +510,24 @@ it("plays a guest nine-hole game without crediting an account and starts a fresh
     vi.useRealTimers();
   }
 }, 15000);
+
+it("reports a storage failure when conceding an older saved guest game while another is active", async () => {
+  const first = createGame(2);
+  const second = createGame(3);
+  saveLocalGame({ game: first, stage: "opening", motion: null, pickerTick: 0, openingBusy: false });
+  saveLocalGame({ game: second, stage: "opening", motion: null, pickerTick: 0, openingBusy: false });
+  const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("blocked", "SecurityError");
+  });
+  try {
+    render(<MemoryRouter initialEntries={[`/game/single?game=${first.id}`]}><Providers><App /></Providers></MemoryRouter>);
+    await screen.findByRole("main", { name: "2-player Golf table" });
+    fireEvent.click(screen.getByLabelText("Game information and scorecard"));
+    fireEvent.click(screen.getByRole("button", { name: "Concede", exact: true }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Concede the game?" })).getByRole("button", { name: "Concede", exact: true }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Your saved game couldn’t be cleared.");
+    expect(screen.getByRole("main", { name: "2-player Golf table" })).toBeInTheDocument();
+  } finally {
+    setItem.mockRestore();
+  }
+});

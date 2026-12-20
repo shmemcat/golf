@@ -69,14 +69,14 @@
   {
     "name": "Sunny builds across adjacent columns without feeding a pair of kings",
     "botName": "Sunny",
-    "boards": [["9", "K", "9", "9", "2", null], ["Q", "J", null, null, "K", null]],
+    "boards": [["9", "K", "9", "9", "6", null], ["Q", "J", null, null, "K", null]],
     "discard": ["9"], "drawRank": "9", "drawSource": "deck", "finalTurns": null,
     "expectedSource": "discard", "expectedReplacement": 4
   },
   {
     "name": "Sunny protects his setup and keeps a king that would feed a pair",
     "botName": "Sunny",
-    "boards": [["9", "9", "2", "9", "K", null], ["Q", "J", null, null, "K", null]],
+    "boards": [["9", "9", "6", "9", "K", null], ["Q", "J", null, null, "K", null]],
     "discard": ["K"], "drawRank": "K", "drawSource": "deck", "finalTurns": null,
     "expectedSource": "deck", "expectedReplacement": 2
   },
@@ -169,5 +169,24 @@
     "boards": [["9", "2", "K", "9", "2", null], ["Q", "J", null, null, "K", null]],
     "discard": ["9"], "drawRank": "9", "drawSource": "deck", "finalTurns": null,
     "expectedSource": "deck", "expectedReplacement": -1
+  },
+  {
+    "name": "keep a low two instead of gifting it to an opponent with high visible cards",
+    "boards": [["2", "4", "A", "K", "3", null], ["Q", "J", null, null, "9", null]],
+    "discard": ["2"], "drawRank": "2", "drawSource": "deck", "finalTurns": null,
+    "expectedSource": "discard", "expectedReplacement": 1
+  },
+  {
+    "name": "avoid discarding a king to an opponent with unmatched face cards",
+    "boards": [["K", "5", "A", "3", "2", null], ["Q", "J", null, null, "9", null]],
+    "discard": ["K"], "drawRank": "K", "drawSource": "deck", "finalTurns": null,
+    "expectedSource": "discard", "expectedReplacement": 1
+  },
+  {
+    "name": "Sunny goes out with a winning zero-point board instead of stalling at single-card progress",
+    "botName": "Sunny",
+    "boards": [["K", "A", "K", "2", "3", null], ["8", "7", "6", "5", "4", null]],
+    "discard": ["2", "2", "2", "2", "2", "2", "2"], "drawRank": "2", "drawSource": "discard", "finalTurns": null,
+    "expectedSource": "deck", "expectedReplacement": 5
   }
 ]

@@ -6,8 +6,9 @@ export function PenaltyBanner({ game, name }: { game: Game; name: (seat: number)
   const holeScores = game.history[game.hole - 1];
   if (!holeScores) return null;
 
-  // Completed holes retain the last final turn, immediately before whoever went out.
-  const wentOut = (game.turn + 1) % game.players.length;
+  // Prefer server-projected wentOut; fall back to turn + 1 for legacy saves.
+  const wentOut = game.wentOut !== undefined ? game.wentOut : (game.turn + 1) % game.players.length;
+  if (wentOut === null || wentOut < 0 || wentOut >= game.players.length) return null;
   const scores = game.players.map(player => scoreGrid(player.cards));
   const lowest = scores.reduce((best, score, seat) => seat !== wentOut && score < scores[best] ? seat : best, (wentOut + 1) % scores.length);
   if (scores[lowest] > scores[wentOut] || holeScores[wentOut] !== scores[wentOut] + 10) return null;

@@ -68,8 +68,12 @@ class BotPolicy:
                 rank = max(top, bottom)
                 score += VALUES[rank] + mean - (2 * VALUES[rank] * counts[rank] / total if rank != 1 else 0)
             else:
-                score += 2 * mean - sum(2 * VALUES[rank] * count * (count - 1) / (total * (total - 1))
-                                        for rank, count in enumerate(counts) if rank != 1)
+                pair_reduction = (
+                    sum(2 * VALUES[rank] * count * (count - 1) / (total * (total - 1))
+                        for rank, count in enumerate(counts) if rank != 1)
+                    if total > 1 else 0
+                )
+                score += 2 * mean - pair_reduction
         # A block replaces two zero-point pairs with -20; twos earn the same extra -20.
         return score - 20 * (matching((0, 1, 3, 4)) + matching((1, 2, 4, 5)) - matching(tuple(range(6))))
 
@@ -121,12 +125,12 @@ class BotPolicy:
             progress = self.block_progress(board, counts)
             # Sunny's Easter egg: block progress outweighs any ordinary score gain.
             result -= 100 * progress
-            if -1 not in board and 0 < progress < 4:
+            if -1 not in board and 2 <= progress < 4:
                 result += 1000  # Keep playing while a block is still possible.
         return result
 
     def discard_cost(self, rank, counts):
-        """Point reduction an obvious new pair/block gives the next player."""
+        """Point reduction an obvious replacement gives the next player."""
         board = self.next_board
         if board is None:
             return 0  # The hole ends before anyone can use this discard.
@@ -134,9 +138,9 @@ class BotPolicy:
         benefit = 0
         for index in range(6):
             opposite = (index + 3) % 6
-            if board[opposite] == rank and board[index] != rank:
+            if board[index] != rank and (board[opposite] == rank or board[index] >= 0):
                 # Expected scoring includes the full 2x2 bonus, paired twos,
-                # and any pair/block that would be lost by this replacement.
+                # visible high-card upgrades, and any pair/block lost by replacing.
                 benefit = max(benefit, before - self.expected(self.replace(board, index, rank), counts))
         return benefit
 

@@ -43,13 +43,42 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
         if (autoJoin) setAttempt(n => n + 1);
       } else setRemovedReason(reason);
     };
+    let retryTimer: number | undefined;
+    let retryAttempt = 0;
+    const clearRetry = () => {
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+    };
+    const scheduleReconnect = () => {
+      if (!alive || retryTimer !== undefined) return;
+      const delay = Math.min(1000 * 2 ** retryAttempt, 10000);
+      retryAttempt = Math.min(retryAttempt + 1, 4);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = undefined;
+        if (alive) socket.connect();
+      }, delay);
+    };
     const socket = io("/golf", {
       path: "/golf/socket.io", withCredentials: true, autoConnect: false,
-      auth: done => { void golfSession().then(s => done({ csrf_token: s.csrf_token })).catch(e => { if (alive) setError(e.message); }); },
+      auth: done => {
+        void golfSession()
+          .then(s => done({ csrf_token: s.csrf_token }))
+          .catch(e => {
+            done({});
+            if (!alive) return;
+            setConnected(false);
+            setError(e instanceof Error ? e.message : "Couldn’t connect to your table. Please retry.");
+            scheduleReconnect();
+          });
+      },
     });
     socket.on("golf:state", (next: RoomState) => { if (alive) accept(next); });
     socket.on("golf:removed", (event: { reason?: string } = {}) => { if (alive) { noLongerSeated(event.reason || "removed"); setError("You’re no longer seated at this table."); } });
     const subscribe = () => {
+      clearRetry();
+      retryAttempt = 0;
       socket.emit("golf:subscribe", { code }, (reply: { ok: boolean; state?: RoomState; error?: string }) => {
         if (!alive) return;
         if (reply.ok && reply.state) { accept(reply.state); setConnected(true); setError(""); }
@@ -58,7 +87,12 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
     };
     socket.on("connect", subscribe);
     socket.on("disconnect", () => { if (alive) setConnected(false); });
-    socket.on("connect_error", () => { if (alive) { setConnected(false); setError("Couldn’t connect to your table. Please retry."); } });
+    socket.on("connect_error", () => {
+      if (!alive) return;
+      setConnected(false);
+      setError(current => current || "Couldn’t connect to your table. Please retry.");
+      scheduleReconnect();
+    });
     if (latest.current) socket.connect();
     else void golfGet<{ state: RoomState }>(roomPath(code)).catch(e => {
       if (!alive || !autoJoin || !(e instanceof GolfError) || e.code !== "NOT_SEATED") throw e;
@@ -67,10 +101,10 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
       if (alive) { accept(next); socket.connect(); }
     }).catch(e => { if (alive) { setError(e.message); setNeedsJoin(e instanceof GolfError && e.code === "NOT_SEATED"); } });
     const stopWake = resumeOnWake(
-      () => { socket.disconnect(); socket.connect(); },
-      () => { if (socket.connected) subscribe(); else socket.connect(); },
+      () => { clearRetry(); socket.disconnect(); socket.connect(); },
+      () => { clearRetry(); if (socket.connected) subscribe(); else socket.connect(); },
     );
-    return () => { alive = false; stopWake(); socket.removeAllListeners(); socket.disconnect(); };
+    return () => { alive = false; clearRetry(); stopWake(); socket.removeAllListeners(); socket.disconnect(); };
   }, [code, accept, attempt, user?.id, autoJoin, loading]);
   const command = async (action: string, detail: Record<string, unknown> = {}) => {
     if (!state || busy.current) return false;

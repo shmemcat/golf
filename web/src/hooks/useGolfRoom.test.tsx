@@ -6,10 +6,11 @@ import { roomFixture } from "@/test/golfFixtures";
 import type { RoomState } from "@/lib/golfApi";
 
 const transport = vi.hoisted(() => ({ sockets: [] as any[], reply: null as any }));
-vi.mock("socket.io-client", () => ({ io: () => {
+vi.mock("socket.io-client", () => ({ io: (_url: string, options?: any) => {
   const handlers: Record<string, (...args: any[]) => void> = {};
   const socket = {
     handlers,
+    options,
     on: (name: string, fn: (...args: any[]) => void) => { handlers[name] = fn; return socket; },
     connect: vi.fn(() => handlers.connect?.()),
     emit: vi.fn((_name: string, _payload: unknown, ack: (reply: unknown) => void) => ack(transport.reply)),
@@ -163,4 +164,60 @@ it("does not rebase an old click onto a newer board or retry a stale decision", 
   expect(payloads[0]).toMatchObject({ actionToken: "first-hole", revision: old.revision });
   expect(room.state?.revision).toBe(current.revision);
   expect(room.error).toBe("The table changed.");
+});
+
+it("recovers with backoff instead of hanging when socket auth fails on reconnect", async () => {
+  vi.useFakeTimers();
+  try {
+    const lobby: RoomState = { ...roomFixture(), game: null, stage: "lobby" };
+    transport.reply = { ok: true, state: lobby };
+    let sessionFailures = 1;
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      if (path === "/api/account/session") return response({ user: null, csrf_token: "shared" });
+      if (path === "/api/golf/session") {
+        if (sessionFailures > 0) {
+          sessionFailures -= 1;
+          return response({ error: "Accounts are temporarily unavailable." }, 503);
+        }
+        return response({ user: null, csrf_token: "fresh-csrf" });
+      }
+      return response({ state: lobby });
+    }));
+    const { unmount } = render(<AuthProvider><Probe /></AuthProvider>);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const socket = transport.sockets.at(-1);
+    expect(socket).toBeTruthy();
+    const connectsBefore = socket.connect.mock.calls.length;
+
+    const firstDone = vi.fn();
+    await act(async () => {
+      socket.options.auth(firstDone);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(firstDone).toHaveBeenCalledWith({});
+    expect(room.connected).toBe(false);
+    expect(room.error).toBe("Accounts are temporarily unavailable.");
+
+    // Backoff fires socket.connect(), and the subsequent auth succeeds with fresh CSRF.
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(socket.connect).toHaveBeenCalledTimes(connectsBefore + 1);
+    const secondDone = vi.fn();
+    await act(async () => {
+      socket.options.auth(secondDone);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(secondDone).toHaveBeenCalledWith({ csrf_token: "fresh-csrf" });
+    expect(room.connected).toBe(true);
+
+    // Unmounting clears any pending reconnect timer.
+    act(() => { socket.handlers.connect_error(); });
+    const connectsBeforeUnmount = socket.connect.mock.calls.length;
+    unmount();
+    act(() => { vi.advanceTimersByTime(15000); });
+    expect(socket.connect).toHaveBeenCalledTimes(connectsBeforeUnmount);
+  } finally {
+    vi.useRealTimers();
+  }
 });

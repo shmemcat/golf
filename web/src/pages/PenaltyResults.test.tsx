@@ -115,3 +115,37 @@ it("omits the banner for a strictly lowest score, active play, or a hole whose s
   view.rerender(<PenaltyBanner game={{ ...finishedHole(1, true), history: [[3, 3, 11]] }} name={name} />);
   expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
 });
+
+it("uses server-projected wentOut for penalty banners and Out flags after a multiplayer departure", () => {
+  // After seat 2 departs during final turns, turn is 0 while seat 0 actually went out.
+  const base = finishedHole(1);
+  const shrunk = {
+    ...base,
+    players: base.players.slice(0, 2),
+    history: [[17, 3]],
+    turn: 0,
+    wentOut: 0,
+  };
+  const { deck, ...source } = shrunk;
+  const room = roomFixture(2, 1);
+  room.game = { ...source, deckCount: deck.length };
+  const projected = projectTable(room);
+  expect(projected.game.wentOut).toBe(1);
+  const view = render(<PenaltyBanner game={projected.game} name={seat => projected.participants[seat].name} />);
+  expect(screen.getByRole("complementary", { name: "Going-out penalty" })).toHaveTextContent("Friend 0 +10 penalty");
+
+  // When the player who went out departed (wentOut: null), no penalty or Out flag is falsely shown.
+  room.game = { ...source, deckCount: deck.length, wentOut: null, phase: "draw", finalTurns: [0] };
+  const departed = projectTable(room);
+  expect(departed.game.wentOut).toBeNull();
+  view.rerender(<PenaltyBanner game={{ ...departed.game, phase: "round-over" }} name={seat => departed.participants[seat].name} />);
+  expect(screen.queryByRole("complementary", { name: "Going-out penalty" })).not.toBeInTheDocument();
+  const noop = () => {};
+  const table: ReturnType<typeof useGolfTable> = {
+    game: departed.game, stage: "playing", motion: null, pickerSeat: 0,
+    canReveal: () => false, canDraw: false, canReplace: false,
+    reveal: noop, draw: noop, replace: noop, toss: noop, advance: noop, restart: noop,
+  };
+  view.rerender(<MemoryRouter><Providers><GolfTableView count={2} selection="backing" table={table} participants={departed.participants} multiplayer /></Providers></MemoryRouter>);
+  expect(view.container.querySelector(".golf-going-out-flag")).not.toBeInTheDocument();
+});

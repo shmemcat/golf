@@ -80,8 +80,9 @@ export class BotPolicy {
         const rank = Math.max(top, bottom);
         score += VALUES[rank] + mean - (rank !== 1 ? 2 * VALUES[rank] * counts[rank] / total : 0);
       } else {
-        score += 2 * mean - counts.reduce((sum, count, rank) => rank === 1 ? sum
-          : sum + 2 * VALUES[rank] * count * (count - 1) / (total * (total - 1)), 0);
+        const pairReduction = total > 1 ? counts.reduce((sum, count, rank) => rank === 1 ? sum
+          : sum + 2 * VALUES[rank] * count * (count - 1) / (total * (total - 1)), 0) : 0;
+        score += 2 * mean - pairReduction;
       }
     }
     // A block replaces two zero-point pairs with -20; twos earn the same extra -20.
@@ -133,7 +134,7 @@ export class BotPolicy {
       const progress = this.blockProgress(board, counts);
       // Sunny's Easter egg: block progress outweighs any ordinary score gain.
       result -= 100 * progress;
-      if (!board.includes(-1) && progress > 0 && progress < 4) result += 1000; // Keep chasing a possible block.
+      if (!board.includes(-1) && progress >= 2 && progress < 4) result += 1000; // Keep chasing a possible block.
     }
     this.valueCache.set(key, result);
     return result;
@@ -161,8 +162,8 @@ export class BotPolicy {
     let benefit = 0;
     for (let index = 0; index < 6; index++) {
       const opposite = (index + 3) % 6;
-      if (board[opposite] === rank && board[index] !== rank) {
-        // Include the full 2x2 bonus, paired twos, and any lost pair/block.
+      if (board[index] !== rank && (board[opposite] === rank || board[index] >= 0)) {
+        // Include the full 2x2 bonus, paired twos, visible high-card upgrades, and any lost pair/block.
         benefit = Math.max(benefit, before - this.expected(this.replace(board, index, rank), counts));
       }
     }

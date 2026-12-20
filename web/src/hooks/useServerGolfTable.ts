@@ -30,6 +30,7 @@ export function projectTable(state: RoomState) {
   const mine = state.mySeat ?? 0;
   const seat = (absolute: number) => (absolute - mine + count) % count;
   const order = Array.from({ length: count }, (_, i) => (i + mine) % count);
+  const wentOut = source.wentOut === undefined ? undefined : source.wentOut === null ? null : seat(source.wentOut);
   const game: Game = { ...source,
     // Record rosters are already oriented to this viewer by the server and may
     // include people who have since left the current table.
@@ -37,6 +38,7 @@ export function projectTable(state: RoomState) {
     players: order.map(i => ({ ...source.players[i], cards: source.players[i].cards.map(cell => ({ ...cell, card: { rank: "K", suit: "S", ...cell.card } as GolfCard })) })),
     deck: Array.from({ length: source.deckCount }, (_, i) => ({ id: `deck-${i}`, rank: "K", suit: "S" })),
     turn: seat(source.turn), starter: seat(source.starter), finalTurns: source.finalTurns?.map(seat) ?? null,
+    ...(wentOut !== undefined ? { wentOut } : {}),
     history: source.history.map(hole => order.map(i => hole[i])),
   };
   const anchor = (value: string) => value.replace(/^(card|drawn)-(\d+)/, (_, kind, index) => `${kind}-${seat(+index)}`);

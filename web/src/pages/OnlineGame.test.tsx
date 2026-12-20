@@ -491,6 +491,25 @@ it("fills empty seats only when the host chooses bots", () => {
   expect(room.command).toHaveBeenCalledWith("start", { fillBots: true });
 });
 
+it("defaults to just the joined players once a second human arrives in a 4-player lobby", () => {
+  const alone = { ...lobbyProbe(4), state: { ...roomFixture(2, 0), capacity: 4, game: null, stage: "lobby" as const, isHost: true, seats: [roomFixture(2, 0).seats[0]] } };
+  const view = render(<MemoryRouter><Providers><LobbyRoom room={alone} /></Providers></MemoryRouter>);
+  expect(screen.getByRole("radio", { name: "Fill with bots" })).toBeChecked();
+  expect(screen.getByRole("radio", { name: "Just 1 player" })).toBeDisabled();
+
+  const withFriend = { ...alone, state: { ...alone.state, seats: roomFixture(2, 0).seats } };
+  view.rerender(<MemoryRouter><Providers><LobbyRoom room={withFriend} /></Providers></MemoryRouter>);
+  expect(screen.getByRole("radio", { name: "Just 2 players" })).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Start Game", exact: true }));
+  expect(alone.command).toHaveBeenCalledWith("start", { fillBots: false });
+
+  // Once the host explicitly opts into bots, keep that preference as more players arrive.
+  fireEvent.click(screen.getByRole("radio", { name: "Fill with bots" }));
+  const withTwoFriends = { ...alone, state: { ...alone.state, seats: roomFixture(3, 0).seats } };
+  view.rerender(<MemoryRouter><Providers><LobbyRoom room={withTwoFriends} /></Providers></MemoryRouter>);
+  expect(screen.getByRole("radio", { name: "Fill with bots" })).toBeChecked();
+});
+
 it.each([["Leave Lobby", "leave"], ["Close Lobby", "close"]])("keeps %s as a distinct lobby action", async (label, action) => {
   const room = lobbyProbe();
   render(<MemoryRouter><Providers><LobbyRoom room={room} /></Providers></MemoryRouter>);

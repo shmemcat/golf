@@ -47,7 +47,7 @@ export function LobbyRoom({ room }: { room: Room }) {
     previousPlayers.current = lobbyCode ? { code: lobbyCode, count: humanCount } : null;
     if (lobbyCode && previous?.code === lobbyCode && humanCount > previous.count) play("playerJoin");
   }, [lobbyCode, humanCount, play]);
-  const [preferBots, setPreferBots] = useState(state.seats.length < 2);
+  const [preferBots, setPreferBots] = useState(false);
   const fillBots = state.seats.length < 2 || preferBots;
   const missing = state.capacity - state.seats.length;
   const leave = (action: "leave" | "close") => { void room.command(action).then(done => { if (done) navigate("/play"); }); };

@@ -98,8 +98,11 @@ def test_public_cards_are_counted_once_and_hidden_cards_are_not_counted():
     (["9", "A", "4", "K", "3", None], "9", 9),
     (["9", "9", "4", "9", "K", None], "9", 29),
     (["K", "9", "9", "4", "9", "A"], "9", 30),
-    (["2", "A", "4", "K", "3", None], "2", 2),
+    (["2", "K", "K", "K", "K", None], "2", 2),
     (["2", "2", "4", "2", "K", None], "2", 22),
+    (["Q", "J", None, None, "9", None], "2", 12),
+    (["Q", "J", None, None, "9", None], "K", 10),
+    (["Q", "J", None, None, "9", None], "A", 9),
     (["9", "A", "4", "9", "3", None], "9", 0),
     (["9", "9", "4", "9", "9", None], "9", 0),
     (["9", "9", "9", "9", "9", "K"], "9", 9),
@@ -152,3 +155,12 @@ def test_runtime_selects_sunnys_personality_by_bot_identity_after_seat_changes(s
     runtime.step(data, "bot")
     assert data["motion"]["kind"] == ("discard" if sunny else "toss")
     assert data["motion"]["index"] == (1 if sunny else -1)
+
+
+def test_expected_handles_single_remaining_card_without_zero_division():
+    game = scenario_game(SCENARIOS[0])
+    policy = BotPolicy(game)
+    counts = tuple(1 if rank == "K" else 0 for rank in engine.RANKS)
+    assert policy.expected((-1, -1, -1, -1, -1, -1), counts) == pytest.approx(0)
+    counts_high = tuple(1 if rank == "Q" else 0 for rank in engine.RANKS)
+    assert policy.expected((-1, -1, -1, -1, -1, -1), counts_high) == pytest.approx(60)

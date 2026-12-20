@@ -67,7 +67,7 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
   const leave = () => {
     if (onLeave) { onLeave(); return; }
     clearLocalGame(game.id);
-    if (readLocalGame()?.game.id === game.id) {
+    if (readLocalGame(game.id)?.game.id === game.id) {
       setConcedeError("Your saved game couldn’t be cleared. Please allow browser storage and try again.");
       return;
     }
@@ -105,9 +105,11 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
   const holeScores = game.history[game.history.length - 1];
   const standings = game.players.map((player, seat) => ({ seat, score: player.score }))
     .sort((a, b) => a.score - b.score);
-  const wentOut = (game.turn + 1) % count;
-  // The final player in the queue always sits immediately before whoever went out.
-  const goingOutSeat = game.finalTurns?.length ? (game.finalTurns[game.finalTurns.length - 1] + 1) % count : -1;
+  const wentOut = game.wentOut !== undefined ? game.wentOut : (game.turn + 1) % count;
+  // Prefer server-projected wentOut so departures never misattribute the Out flag.
+  const goingOutSeat = game.finalTurns?.length
+    ? (game.wentOut !== undefined ? (game.wentOut ?? -1) : (game.finalTurns[game.finalTurns.length - 1] + 1) % count)
+    : -1;
   const navigation = useTableauNavigation(count,
     stage === "playing" ? game.turn : stage === "announcing" ? game.starter : 0);
   const { mobile, cycled, viewedSeat, following } = navigation;

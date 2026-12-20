@@ -22,6 +22,7 @@ export interface Game {
   turn: number;
   phase: "opening" | "draw" | "replace" | "round-over" | "game-over";
   finalTurns: number[] | null;
+  wentOut?: number | null;
   history: number[][];
   holeRecords?: CompletedHole[];
 }
@@ -104,7 +105,7 @@ export function completedHoleRecords(game: Game): CompletedHole[] {
   const scores = game.history.at(-1);
   if (!scores || scores.length !== game.players.length) return records;
   return [...records, {
-    hole: game.hole, wentOut: (game.turn + 1) % game.players.length,
+    hole: game.hole, wentOut: game.wentOut !== undefined ? game.wentOut : (game.turn + 1) % game.players.length,
     players: game.players.map((player, seat) => ({
       cards: player.cards.map(cell => ({ ...cell.card })), score: scores[seat],
       penalty: scores[seat] > scoreGrid(player.cards) ? scores[seat] - scoreGrid(player.cards) : undefined,
@@ -120,17 +121,19 @@ export function drawCard(game: Game, source: DrawSource): Game {
 
 function finishTurn(game: Game): Game {
   let finalTurns = game.finalTurns;
+  let wentOut = game.wentOut;
   if (finalTurns) finalTurns = finalTurns.filter(seat => seat !== game.turn);
   else if (game.players[game.turn].cards.every(card => card.faceUp)) {
     finalTurns = Array.from({ length: game.players.length - 1 }, (_, i) => (game.turn + 1 + i) % game.players.length);
+    wentOut = game.turn;
   }
   if (finalTurns?.length === 0) {
     const scores = game.players.map(player => scoreGrid(player.cards));
     // The last final turn is immediately before the player who went out.
-    const wentOut = (game.turn + 1) % game.players.length;
-    if (scores.some((score, seat) => seat !== wentOut && score <= scores[wentOut])) scores[wentOut] += 10;
+    const outSeat = wentOut !== undefined ? wentOut : (game.turn + 1) % game.players.length;
+    if (outSeat !== null && scores.some((score, seat) => seat !== outSeat && score <= scores[outSeat])) scores[outSeat] += 10;
     const finished: Game = {
-      ...game, drawn: null, finalTurns,
+      ...game, drawn: null, finalTurns, wentOut: outSeat,
       phase: game.hole === 9 ? "game-over" : "round-over",
       history: [...game.history, scores],
       players: game.players.map((player, seat) => ({
@@ -145,7 +148,7 @@ function finishTurn(game: Game): Game {
     deck = shuffle(discard.slice(0, -1));
     discard = discard.slice(-1);
   }
-  return { ...game, deck, discard, drawn: null, finalTurns, phase: "draw", turn: (game.turn + 1) % game.players.length };
+  return { ...game, deck, discard, drawn: null, finalTurns, ...(wentOut !== undefined ? { wentOut } : {}), phase: "draw", turn: (game.turn + 1) % game.players.length };
 }
 
 export function replaceCard(game: Game, index: number): Game {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import scenarios from "../../../testdata/bot-decisions.json";
 import { botSource, replacementIndex, type Game, type GolfCard, type Rank } from "./engine";
+import { BotPolicy } from "./bots";
 
 function scenarioGame(scenario: typeof scenarios[number]): Game {
   const card = (rank: string | null, id: string): GolfCard => ({ rank: rank as Rank, id, suit: "S" });
@@ -51,5 +52,15 @@ describe("Public-information bot strategy", () => {
     const card: GolfCard = { rank: "9", id: "drawn", suit: "H" };
     game.drawn = { card, source: "deck" };
     expect(replacementIndex(game, card, botName)).toBe(-1);
+  });
+
+  it("handles a single remaining unknown card without NaN", () => {
+    const game = scenarioGame(scenarios[0]);
+    const policy = new BotPolicy(game);
+    const singleQueen = Array.from({ length: 13 }, (_, i) => (i === 11 ? 1 : 0));
+    const expected = (policy as unknown as { expected(board: number[], counts: number[]): number })
+      .expected([-1, -1, -1, -1, -1, -1], singleQueen);
+    expect(Number.isFinite(expected)).toBe(true);
+    expect(expected).toBeCloseTo(60);
   });
 });

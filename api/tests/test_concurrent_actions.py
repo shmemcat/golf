@@ -151,13 +151,21 @@ def test_tokens_do_not_allow_invalid_or_future_revisions(table, revision):
     assert send(people[0], code, {**payload, "revision": revision}).status_code == 409
 
 
-def test_a_join_and_start_can_overlap_and_leaving_does_not_cancel_another_flip(app, clients):
+def test_roster_change_invalidates_stale_start_while_leaving_does_not_cancel_another_flip(app, clients):
     host, guest, late = clients(1), clients(2), clients(3)
     code = create(host, 3, "multiplayer")["code"]
     assert post(guest, "/lobbies/join", {"code": code}).status_code == 200
     start = command(state(host, code), "start")
     assert post(late, "/lobbies/join", {"code": code}).status_code == 200
-    assert send(host, code, start).status_code == 200
+    stale = send(host, code, start)
+    assert stale.status_code == 409 and stale.json["code"] == "STALE_STATE"
+    # Leaving right before start also invalidates the pre-departure start token.
+    three_player_start = command(state(host, code), "start")
+    assert send(late, code, command(state(late, code), "leave")).status_code == 200
+    stale_after_leave = send(host, code, three_player_start)
+    assert stale_after_leave.status_code == 409 and stale_after_leave.json["code"] == "STALE_STATE"
+    assert post(late, "/lobbies/join", {"code": code}).status_code == 200
+    assert send(host, code, command(state(host, code), "start")).status_code == 200
     tick(app)
     flip = command(state(host, code), "reveal", index=0)
     leave = command(state(late, code), "leave")

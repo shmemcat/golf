@@ -212,7 +212,7 @@ def test_removal_does_not_rewrite_completed_results(app, table):
     assert action(people[1], code, 'leave').status_code == 200
     assert action(people[2], code, 'leave').status_code == 200
     value = state(people[0], code)
-    assert value['closed'] and value['closedReason'] == 'one_player'
+    assert value['closed'] and value['closedReason'] == 'completed'
     assert value['stage'] == 'closed'
     with app.app_context():
         assert [(r.user_id, r.status, r.won, r.score, r.detail) for r in Result.query.order_by(Result.user_id)] == before
