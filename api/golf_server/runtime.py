@@ -656,8 +656,15 @@ class GolfRuntime:
                         data["host"] = humans[0]["actor"]
                     save_results(data)
                     if not humans:
-                        save_results(data, terminal=True, abandoned=game["phase"] != "game-over")
-                        data["next"] = None
+                        finished = game["phase"] == "game-over"
+                        save_results(data, terminal=True, abandoned=not finished)
+                        data.update(
+                            closed=True,
+                            closedReason="completed" if finished else "empty",
+                            stage="closed",
+                            motion=None,
+                            next=None,
+                        )
                     elif game["phase"] == "game-over":
                         pass
                     elif data["stage"] == "opening":
@@ -671,6 +678,8 @@ class GolfRuntime:
                     data["seats"].pop(seat)
                     if data["host"] == actor["key"] and data["seats"]:
                         data["host"] = data["seats"][0]["actor"]
+                    if not any(not p["isBot"] and not p.get("left") for p in data["seats"]):
+                        data.update(closed=True, closedReason="empty", stage="closed", motion=None, next=None)
                 data["receipts"].pop(actor["key"], None)
                 self.save(row, data, "left", seat)
                 return {"left": True}

@@ -148,3 +148,69 @@ def test_account_deletion_scrubs_compact_receipts_without_restoring_events(
         assert data["_storage_pruned"] and data["game"] is None
         assert data["seats"][0]["userId"] is None
         assert Result.query.count() == Event.query.count() == 0
+
+
+def test_conceded_bot_games_close_and_compact_after_retention(app, clients):
+    signed_in = clients(1)
+    guest = clients()
+    signed_code = create(signed_in, 2, "bot", rid="concede-signed-in")["code"]
+    guest_code = create(guest, 2, "bot", rid="concede-guest")["code"]
+    assert action(signed_in, signed_code, "leave").status_code == 200
+    assert action(guest, guest_code, "leave").status_code == 200
+
+    with app.app_context():
+        signed_row = db.session.get(Room, signed_code)
+        guest_row = db.session.get(Room, guest_code)
+        for row in (signed_row, guest_row):
+            assert row.data["closed"] is True
+            assert row.data["closedReason"] == "empty"
+            assert row.data["stage"] == "closed"
+            assert row.data["motion"] is None
+            assert row.data["next"] is None
+            assert row.data.get("_closed_at") is not None
+
+        closed_at = max(signed_row.data["_closed_at"], guest_row.data["_closed_at"])
+        signed_game_id = signed_row.data["game"]["id"]
+        guest_game_id = guest_row.data["game"]["id"]
+        Event.query.filter(
+            Event.game_id.in_((signed_game_id, guest_game_id))
+        ).update({"created_at": utcfromtimestamp(closed_at)}, synchronize_session=False)
+        db.session.commit()
+
+        before = account_statistics(1)
+        cleanup = app.extensions["cleanup_storage"]
+        assert cleanup(closed_at + RETENTION_SECONDS - 1) == {
+            "rooms_compacted": 0,
+            "events_deleted": 0,
+        }
+        result = cleanup(closed_at + RETENTION_SECONDS)
+        assert result["rooms_compacted"] == 2
+        assert result["events_deleted"] >= 4
+
+        for code, game_id in ((signed_code, signed_game_id), (guest_code, guest_game_id)):
+            pruned = db.session.get(Room, code).data
+            assert pruned["_storage_pruned"] is True
+            assert pruned["game"] is None
+            assert pruned["final_game"]["id"] == game_id
+            assert Event.query.filter_by(game_id=game_id).count() == 0
+
+        assert db.session.get(Result, (signed_game_id, 1)).status == "abandoned"
+        assert account_statistics(1) == before
+        assert before["bot"]["games_abandoned"] == 1
+
+
+def test_leaving_finished_bot_game_closes_room_as_completed(app, clients):
+    host = clients(1)
+    code = create(host, 2, "bot", rid="finished-bot-leave")["code"]
+    now = time.time()
+    with app.app_context():
+        finish(app, code, now)
+    assert action(host, code, "leave").status_code == 200
+    with app.app_context():
+        data = db.session.get(Room, code).data
+        assert data["closed"] is True
+        assert data["closedReason"] == "completed"
+        assert data["stage"] == "closed"
+        assert data["motion"] is None
+        assert data["next"] is None
+        assert data.get("_closed_at") is not None

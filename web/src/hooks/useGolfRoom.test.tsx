@@ -234,3 +234,75 @@ it("recovers with backoff instead of hanging when socket auth fails on reconnect
     vi.useRealTimers();
   }
 });
+
+it.each([
+  { autoJoin: false, expectedError: "You are not seated at this table.", expectedNeedsJoin: true },
+  { autoJoin: true, expectedError: "This lobby has already started or is full.", expectedNeedsJoin: false },
+])("does not connect Socket.IO or enter REMOVED FROM GAME on wake after initial load fails (autoJoin=$autoJoin)", async ({ autoJoin, expectedError, expectedNeedsJoin }) => {
+  transport.reply = { ok: false, code: "NOT_SEATED", error: "You are not seated at this table." };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path === "/api/account/session") return response({ user: null, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: null, csrf_token: "golf" });
+    if (path === "/api/golf/lobbies/join") {
+      return response({ error: "This lobby has already started or is full.", code: "INVALID_MOVE" }, 400);
+    }
+    return response({ error: "You are not seated at this table.", code: "NOT_SEATED" }, 403);
+  }));
+  function ProbeMode() {
+    room = useGolfRoom("ABC234", null, autoJoin);
+    return null;
+  }
+  render(<AuthProvider><ProbeMode /></AuthProvider>);
+  await waitFor(() => expect(room.error).toBe(expectedError));
+  const socket = transport.sockets.at(-1);
+  expect(socket.connect).not.toHaveBeenCalled();
+  expect(room.removedReason).toBeNull();
+  expect(room.needsJoin).toBe(expectedNeedsJoin);
+
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  try {
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new Event("pageshow"));
+    });
+  } finally {
+    visibility.mockRestore();
+  }
+
+  expect(socket.connect).not.toHaveBeenCalled();
+  expect(socket.emit).not.toHaveBeenCalled();
+  expect(room.removedReason).toBeNull();
+  expect(room.error).toBe(expectedError);
+  expect(room.needsJoin).toBe(expectedNeedsJoin);
+});
+
+it("does not reconnect or overwrite removedReason on wake after in-game removal", async () => {
+  const game = roomFixture();
+  transport.reply = { ok: true, state: game };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => path === "/api/account/session"
+    ? response({ user: null, csrf_token: "shared" }) : response({ state: game })));
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await waitFor(() => expect(room.connected).toBe(true));
+  const socket = transport.sockets.at(-1);
+  const connectsBeforeRemoval = socket.connect.mock.calls.length;
+
+  transport.reply = { ok: false, code: "NOT_SEATED", error: "You are not seated at this table." };
+  act(() => socket.handlers["golf:removed"]({ reason: "idle" }));
+  expect(room.removedReason).toBe("idle");
+
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  try {
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
+    });
+  } finally {
+    visibility.mockRestore();
+  }
+
+  expect(socket.connect).toHaveBeenCalledTimes(connectsBeforeRemoval);
+  expect(room.removedReason).toBe("idle");
+});

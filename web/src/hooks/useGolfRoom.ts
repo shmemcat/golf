@@ -34,15 +34,7 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
     setError("");
     setNeedsJoin(false);
     setRemovedReason(null);
-    const noLongerSeated = (reason: string) => {
-      setConnected(false);
-      if (latest.current && !latest.current.game) {
-        latest.current = null;
-        setState(null);
-        setNeedsJoin(!autoJoin);
-        if (autoJoin) setAttempt(n => n + 1);
-      } else setRemovedReason(reason);
-    };
+    let removed = false;
     let retryTimer: number | undefined;
     let retryAttempt = 0;
     const clearRetry = () => {
@@ -51,13 +43,24 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
         retryTimer = undefined;
       }
     };
+    const noLongerSeated = (reason: string) => {
+      removed = true;
+      clearRetry();
+      setConnected(false);
+      if (latest.current && !latest.current.game) {
+        latest.current = null;
+        setState(null);
+        setNeedsJoin(!autoJoin);
+        if (autoJoin) setAttempt(n => n + 1);
+      } else setRemovedReason(reason);
+    };
     const scheduleReconnect = () => {
-      if (!alive || retryTimer !== undefined) return;
+      if (!alive || removed || retryTimer !== undefined) return;
       const delay = Math.min(1000 * 2 ** retryAttempt, 10000);
       retryAttempt = Math.min(retryAttempt + 1, 4);
       retryTimer = window.setTimeout(() => {
         retryTimer = undefined;
-        if (alive) socket.connect();
+        if (alive && !removed) socket.connect();
       }, delay);
     };
     const socket = io("/golf", {
@@ -101,8 +104,8 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
       if (alive) { accept(next); socket.connect(); }
     }).catch(e => { if (alive) { setError(e.message); setNeedsJoin(e instanceof GolfError && e.code === "NOT_SEATED"); } });
     const stopWake = resumeOnWake(
-      () => { clearRetry(); socket.disconnect(); socket.connect(); },
-      () => { clearRetry(); if (socket.connected) subscribe(); else socket.connect(); },
+      () => { if (!latest.current || removed) return; clearRetry(); socket.disconnect(); socket.connect(); },
+      () => { if (!latest.current || removed) return; clearRetry(); if (socket.connected) subscribe(); else socket.connect(); },
     );
     return () => { alive = false; clearRetry(); stopWake(); socket.removeAllListeners(); socket.disconnect(); };
   }, [code, accept, attempt, user?.id, autoJoin, loading]);

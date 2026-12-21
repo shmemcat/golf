@@ -133,11 +133,57 @@ def test_open_games_and_active_rooms_skip_closed_and_finished_rooms(app, clients
     lobby_code = create(person, 2, "multiplayer", rid="req-open-3")["code"]
     assert action(person, lobby_code, "close").status_code == 200
 
+    loaded_open = []
+    loaded_active = []
     with app.app_context():
-        assert open_games("account:1") == 1
-    rooms = person.get("/api/golf/active").json["rooms"]
+        assert db.session.get(Room, closed_code).data["closed"] is True
+        db.session.expunge_all()
+        listener = lambda target, _ctx: loaded_open.append(target.code)
+        event.listen(Room, "load", listener)
+        try:
+            assert open_games("account:1") == 1
+        finally:
+            event.remove(Room, "load", listener)
+        assert loaded_open == [active_code]
+
+        db.session.expunge_all()
+        active_listener = lambda target, _ctx: loaded_active.append(target.code)
+        event.listen(Room, "load", active_listener)
+        try:
+            rooms = person.get("/api/golf/active").json["rooms"]
+        finally:
+            event.remove(Room, "load", active_listener)
     assert [room["code"] for room in rooms] == [active_code]
+    assert loaded_active == [active_code]
     assert create(person, 2, "bot", rid="req-open-1")["code"] == active_code
+
+
+def test_non_ascii_csrf_bearer_and_socket_tokens_are_rejected_without_500(app, clients):
+    person = clients(1)
+    csrf_resp = person.post(
+        "/api/golf/bots",
+        json={"players": 2, "requestId": "non-ascii-csrf-req"},
+        headers={"Origin": "http://localhost:3003", "X-Golf-CSRF": "\u00e9"},
+    )
+    assert csrf_resp.status_code == 403
+    assert csrf_resp.json["code"] == "CSRF_INVALID"
+
+    delete_resp = app.test_client().post(
+        "/_internal/games/v1/golf/delete-user",
+        json={"user_id": 1, "request_id": "non-ascii-bearer-req"},
+        headers={"X-Cards-Service": "accounts", "Authorization": "Bearer \u00e9"},
+    )
+    assert delete_resp.status_code == 401
+
+    for bad_token in ("\u00e9", "\U0001f680", "\ud800"):
+        sock = app.extensions["socketio"].test_client(
+            app,
+            namespace="/golf",
+            flask_test_client=person,
+            auth={"csrf_token": bad_token},
+            headers={"Origin": "http://localhost:3003"},
+        )
+        assert not sock.is_connected("/golf")
 
 
 def test_wins_leaderboard_tie_breaker_matches_achievements_and_skips_active_rows(app, clients, monkeypatch):

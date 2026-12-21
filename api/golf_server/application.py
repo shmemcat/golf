@@ -102,6 +102,14 @@ def create_app(config=None, *, accounts=None):
             session["guest"] = secrets.token_urlsafe(32)
         return {"key": "guest:" + session["guest"], "user": None}
 
+    def equal_tokens(expected, supplied):
+        if not isinstance(expected, str) or not isinstance(supplied, str):
+            return False
+        try:
+            return secrets.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8"))
+        except UnicodeEncodeError:
+            return False
+
     def guard(token=None):
         origin = request.headers.get("Origin")
         # A same-origin polling GET can omit Origin. Socket authentication still
@@ -111,7 +119,7 @@ def create_app(config=None, *, accounts=None):
             raise Rejected("This request did not come from the Golf site.", "ORIGIN_INVALID")
         supplied = token if token is not None else request.headers.get("X-Golf-CSRF", "")
         expected = session.get("golf_csrf", "")
-        if not expected or not isinstance(supplied, str) or len(supplied) > 128 or not secrets.compare_digest(expected, supplied):
+        if not expected or not isinstance(supplied, str) or len(supplied) > 128 or not equal_tokens(expected, supplied):
             raise Rejected("Refresh Golf and try again.", "CSRF_INVALID")
 
     def require_user():
@@ -237,7 +245,7 @@ def create_app(config=None, *, accounts=None):
         if (not isinstance(expected, str) or len(expected) < 32
                 or request.headers.get("X-Cards-Service") != "accounts"
                 or not isinstance(supplied, str) or len(supplied) > 1024
-                or not secrets.compare_digest(supplied, "Bearer " + expected)):
+                or not equal_tokens("Bearer " + expected, supplied)):
             return jsonify(error="Unauthorized"), 401
         value = body()
         uid, rid = value.get("user_id"), value.get("request_id")
