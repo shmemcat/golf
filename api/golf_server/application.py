@@ -222,8 +222,10 @@ def create_app(config=None, *, accounts=None):
     def results():
         identity = require_user()
         try:
-            offset = max(0, int(request.args.get("offset", "0")))
+            offset = int(request.args.get("offset", "0"))
         except ValueError:
+            raise Rejected("Invalid results page.")
+        if not 0 <= offset < 2**63:
             raise Rejected("Invalid results page.")
         rows = Result.query.filter(Result.user_id == identity.id, Result.status.in_(("completed", "abandoned"))).order_by(Result.completed_at.desc()).offset(offset).limit(25).all()
         return jsonify(results=[{"id": r.game_id, "mode": r.mode, "status": r.status, "won": r.won, "score": r.score,

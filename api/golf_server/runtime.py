@@ -192,6 +192,8 @@ class GolfRuntime:
             try:
                 self.socketio.emit("golf:state", self.view(data, actor), to=sid, namespace=NAMESPACE)
             except Rejected:
+                self.connections.pop(sid, None)
+                self.spectators.pop(sid, None)
                 reason = data.get("removed", {}).get(actor) or next((p.get("removedReason") for p in data["seats"] if p["actor"] == actor), None)
                 self.socketio.emit("golf:removed", {"code": code, "reason": reason}, to=sid, namespace=NAMESPACE)
 

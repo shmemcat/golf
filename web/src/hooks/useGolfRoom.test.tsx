@@ -105,6 +105,7 @@ it.each(["subscription", "notification"])("offers to rejoin an expired lobby sea
   expect(room.state).toBeNull();
   expect(room.needsJoin).toBe(true);
   expect(room.removedReason).toBeNull();
+  expect(transport.sockets.at(-1).disconnect).toHaveBeenCalled();
 });
 
 it("keeps in-game disconnect removal final", async () => {
@@ -291,6 +292,18 @@ it("does not reconnect or overwrite removedReason on wake after in-game removal"
   transport.reply = { ok: false, code: "NOT_SEATED", error: "You are not seated at this table." };
   act(() => socket.handlers["golf:removed"]({ reason: "idle" }));
   expect(room.removedReason).toBe("idle");
+  expect(socket.disconnect).toHaveBeenCalledOnce();
+  const emitsAfterRemoval = socket.emit.mock.calls.length;
+
+  // Even if Socket.IO fires connect, connect_error, or a follow-up golf:removed after removal,
+  // subscribe() and error handlers must not re-subscribe, schedule reconnects, or overwrite removedReason.
+  act(() => {
+    socket.handlers.connect();
+    socket.handlers.connect_error();
+    socket.handlers["golf:removed"]({ reason: "removed" });
+  });
+  expect(socket.emit).toHaveBeenCalledTimes(emitsAfterRemoval);
+  expect(room.removedReason).toBe("idle");
 
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   try {
@@ -304,5 +317,6 @@ it("does not reconnect or overwrite removedReason on wake after in-game removal"
   }
 
   expect(socket.connect).toHaveBeenCalledTimes(connectsBeforeRemoval);
+  expect(socket.emit).toHaveBeenCalledTimes(emitsAfterRemoval);
   expect(room.removedReason).toBe("idle");
 });

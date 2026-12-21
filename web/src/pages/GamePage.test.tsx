@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { Providers } from "@/App";
 import { App } from "@/App";
@@ -7,7 +7,7 @@ import GamePage, { GolfTableView } from "./GamePage";
 import { DEAL_MS, FLIP_MS, FLIGHT_MS } from "@/hooks/useGolfTable";
 import type { useGolfTable } from "@/hooks/useGolfTable";
 import { createGame, discardDraw, drawCard, nextHole, openCard, openOpponents, startPlay, turnUpDeck, type Game, type Rank } from "@/game/engine";
-import { readLocalGame, saveLocalGame } from "@/lib/localGame";
+import { readLocalGame, readLocalGames, saveLocalGame } from "@/lib/localGame";
 import { BOT_NAMES } from "@/game/seats";
 
 beforeEach(() => {
@@ -528,5 +528,154 @@ it("reports a storage failure when conceding an older saved guest game while ano
     expect(screen.getByRole("main", { name: "2-player Golf table" })).toBeInTheDocument();
   } finally {
     setItem.mockRestore();
+  }
+});
+
+it("replaces new=1 with the active guest game id so refreshing resumes without orphaning saves", async () => {
+  vi.useFakeTimers();
+  let currentUrl = "";
+  function LocationProbe() {
+    const loc = useLocation();
+    currentUrl = loc.pathname + loc.search;
+    return null;
+  }
+  let view = render(<MemoryRouter initialEntries={["/game/single?players=4&new=1"]}><Providers><LocationProbe /><GamePage /></Providers></MemoryRouter>);
+  await act(async () => {});
+  try {
+    expect(screen.getByRole("main", { name: "4-player Golf table" })).toBeInTheDocument();
+    const saved = readLocalGames();
+    expect(saved).toHaveLength(1);
+    const id = saved[0].game.id;
+    expect(currentUrl).toBe(`/game/single?players=4&game=${id}`);
+
+    act(() => { vi.advanceTimersByTime(DEAL_MS); });
+    fireEvent.click(screen.getByRole("button", { name: "Reveal top row, column 1, face down" }));
+    expect(readLocalGame(id)?.game.players[0].cards[0].faceUp).toBe(true);
+    view.unmount();
+
+    view = render(<MemoryRouter initialEntries={[currentUrl]}><Providers><LocationProbe /><GamePage /></Providers></MemoryRouter>);
+    await act(async () => {});
+    expect(screen.getByRole("main", { name: "4-player Golf table" })).toBeInTheDocument();
+    expect(readLocalGames().map(item => item.game.id)).toEqual([id]);
+    expect(readLocalGame(id)?.game.players[0].cards[0].faceUp).toBe(true);
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it("updates the guest URL to the new game id on Play Again so refreshing does not hit a missing-game screen", async () => {
+  vi.useFakeTimers();
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value: function (this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value: function (this: HTMLDialogElement) { this.open = false; } },
+  });
+  const started = startPlay(turnUpDeck(openOpponents(openCard(openCard(createGame(2), 0), 4))));
+  const finalTurn: Game = { ...started, hole: 9, phase: "draw", turn: 0, finalTurns: [0] };
+  saveLocalGame({ game: finalTurn, stage: "playing", motion: null, pickerTick: 0, openingBusy: false });
+  const firstId = finalTurn.id;
+  let currentUrl = "";
+  function LocationProbe() {
+    const loc = useLocation();
+    currentUrl = loc.pathname + loc.search;
+    return null;
+  }
+  let view = render(<MemoryRouter initialEntries={[`/game/single?players=2&game=${firstId}`]}><Providers><LocationProbe /><GamePage /></Providers></MemoryRouter>);
+  await act(async () => {});
+  try {
+    expect(currentUrl).toBe(`/game/single?players=2&game=${firstId}`);
+    fireEvent.click(screen.getByRole("button", { name: /Draw from deck/ }));
+    act(() => { vi.advanceTimersByTime(FLIGHT_MS); });
+    fireEvent.click(screen.getByRole("button", { name: /^Discard drawn / }));
+    act(() => { vi.advanceTimersByTime(FLIGHT_MS); });
+    expect(readLocalGame(firstId)).toBeNull();
+    act(() => { vi.advanceTimersByTime(FLIP_MS + 4000); });
+    expect(screen.getByRole("button", { name: "Play Again", exact: true })).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Play Again", exact: true }));
+    await act(async () => {});
+    const nextGames = readLocalGames();
+    expect(nextGames).toHaveLength(1);
+    const secondId = nextGames[0].game.id;
+    expect(secondId).not.toBe(firstId);
+    expect(currentUrl).toBe(`/game/single?players=2&game=${secondId}`);
+    view.unmount();
+
+    view = render(<MemoryRouter initialEntries={[currentUrl]}><Providers><LocationProbe /><GamePage /></Providers></MemoryRouter>);
+    await act(async () => {});
+    expect(screen.getByRole("main", { name: "2-player Golf table" })).toBeInTheDocument();
+    expect(screen.queryByText("This game has finished or is no longer available.")).not.toBeInTheDocument();
+    expect(readLocalGame(secondId)?.game.id).toBe(secondId);
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it("strips new=1 without locking into a missing game id when browser storage is blocked", async () => {
+  const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("blocked", "SecurityError");
+  });
+  let currentUrl = "";
+  function LocationProbe() {
+    const loc = useLocation();
+    currentUrl = loc.pathname + loc.search;
+    return null;
+  }
+  try {
+    render(<MemoryRouter initialEntries={["/game/single?players=3&new=1"]}><Providers><LocationProbe /><GamePage /></Providers></MemoryRouter>);
+    expect(await screen.findByRole("main", { name: "3-player Golf table" })).toBeInTheDocument();
+    expect(currentUrl).toBe("/game/single?players=3");
+    expect(screen.queryByText("This game has finished or is no longer available.")).not.toBeInTheDocument();
+  } finally {
+    setItem.mockRestore();
+  }
+});
+
+it("keeps Final Scores mounted across window focus auth refreshes at game-over, while cold-loading the finished id shows missing game", async () => {
+  vi.useFakeTimers();
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value: function (this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value: function (this: HTMLDialogElement) { this.open = false; } },
+  });
+  const started = startPlay(turnUpDeck(openOpponents(openCard(openCard(createGame(4), 0), 4))));
+  const finalTurn: Game = { ...started, hole: 9, phase: "draw", turn: 0, finalTurns: [0] };
+  saveLocalGame({ game: finalTurn, stage: "playing", motion: null, pickerTick: 0, openingBusy: false });
+  const finishedId = finalTurn.id;
+  // Intentionally omit players= to verify player count is also preserved across the game-over re-render.
+  let view = render(<MemoryRouter initialEntries={[`/game/single?game=${finishedId}`]}><Providers><GamePage /></Providers></MemoryRouter>);
+  await act(async () => {});
+  try {
+    expect(screen.getByRole("main", { name: "4-player Golf table" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Draw from deck/ }));
+    act(() => { vi.advanceTimersByTime(FLIGHT_MS); });
+    fireEvent.click(screen.getByRole("button", { name: /^Discard drawn / }));
+    act(() => { vi.advanceTimersByTime(FLIGHT_MS); });
+    expect(readLocalGame(finishedId)).toBeNull();
+    act(() => { vi.advanceTimersByTime(FLIP_MS + 4000); });
+    expect(screen.getByRole("table", { name: "Final scores" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Play Again", exact: true })).toBeVisible();
+
+    // Window focus triggers AuthContext session refresh -> GamePage re-renders while G1 is no longer in storage.
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("main", { name: "4-player Golf table" })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Final scores" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Play Again", exact: true })).toBeVisible();
+    expect(screen.queryByText("This game has finished or is no longer available.")).not.toBeInTheDocument();
+    view.unmount();
+
+    // Cold-loading the finished game id after unmount still reports it unavailable.
+    view = render(<MemoryRouter initialEntries={[`/game/single?game=${finishedId}`]}><Providers><GamePage /></Providers></MemoryRouter>);
+    await act(async () => {});
+    expect(screen.getByRole("heading", { name: "SAVED GAME" })).toBeInTheDocument();
+    expect(screen.getByText("This game has finished or is no longer available.")).toBeInTheDocument();
+    expect(screen.queryByRole("main", { name: /Golf table/ })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
   }
 });

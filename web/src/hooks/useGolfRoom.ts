@@ -43,17 +43,6 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
         retryTimer = undefined;
       }
     };
-    const noLongerSeated = (reason: string) => {
-      removed = true;
-      clearRetry();
-      setConnected(false);
-      if (latest.current && !latest.current.game) {
-        latest.current = null;
-        setState(null);
-        setNeedsJoin(!autoJoin);
-        if (autoJoin) setAttempt(n => n + 1);
-      } else setRemovedReason(reason);
-    };
     const scheduleReconnect = () => {
       if (!alive || removed || retryTimer !== undefined) return;
       const delay = Math.min(1000 * 2 ** retryAttempt, 10000);
@@ -70,20 +59,34 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
           .then(s => done({ csrf_token: s.csrf_token }))
           .catch(e => {
             done({});
-            if (!alive) return;
+            if (!alive || removed) return;
             setConnected(false);
             setError(e instanceof Error ? e.message : "Couldn’t connect to your table. Please retry.");
             scheduleReconnect();
           });
       },
     });
-    socket.on("golf:state", (next: RoomState) => { if (alive) accept(next); });
-    socket.on("golf:removed", (event: { reason?: string } = {}) => { if (alive) { noLongerSeated(event.reason || "removed"); setError("You’re no longer seated at this table."); } });
+    const noLongerSeated = (reason: string) => {
+      if (removed) return;
+      removed = true;
+      clearRetry();
+      socket.disconnect();
+      setConnected(false);
+      if (latest.current && !latest.current.game) {
+        latest.current = null;
+        setState(null);
+        setNeedsJoin(!autoJoin);
+        if (autoJoin) setAttempt(n => n + 1);
+      } else setRemovedReason(reason);
+    };
+    socket.on("golf:state", (next: RoomState) => { if (alive && !removed) accept(next); });
+    socket.on("golf:removed", (event: { reason?: string } = {}) => { if (alive && !removed) { noLongerSeated(event.reason || "removed"); setError("You’re no longer seated at this table."); } });
     const subscribe = () => {
+      if (!alive || removed) return;
       clearRetry();
       retryAttempt = 0;
       socket.emit("golf:subscribe", { code }, (reply: { ok: boolean; state?: RoomState; error?: string }) => {
-        if (!alive) return;
+        if (!alive || removed) return;
         if (reply.ok && reply.state) { accept(reply.state); setConnected(true); setError(""); }
         else { setConnected(false); setError(reply.error || "Couldn’t join the table."); if ((reply as { code?: string }).code === "NOT_SEATED") noLongerSeated("removed"); }
       });
@@ -91,7 +94,7 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
     socket.on("connect", subscribe);
     socket.on("disconnect", () => { if (alive) setConnected(false); });
     socket.on("connect_error", () => {
-      if (!alive) return;
+      if (!alive || removed) return;
       setConnected(false);
       setError(current => current || "Couldn’t connect to your table. Please retry.");
       scheduleReconnect();

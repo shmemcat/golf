@@ -1,5 +1,5 @@
 import { useTurnIndicator } from "@/context/TurnSoundContext";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Helmet } from "react-helmet-async";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -429,9 +429,25 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
   );
 }
 
-function GolfTable({ count, selection }: { count: number; selection: SelectionStyle }) {
-  const [params] = useSearchParams();
+function GolfTable({ count, selection, onSyncGame }: { count: number; selection: SelectionStyle; onSyncGame: (id: string, players: number) => void }) {
+  const [params, setParams] = useSearchParams();
   const table = useGolfTable(count, true, params.get("game") ?? undefined, params.has("new"));
+  useEffect(() => {
+    if (table.game.phase === "game-over") return;
+    const persisted = readLocalGame(table.game.id)?.game.id === table.game.id;
+    const needsSync = params.has("new") || (persisted ? params.get("game") !== table.game.id : params.has("game"));
+    if (!needsSync) return;
+    const next = new URLSearchParams(params);
+    next.delete("new");
+    if (persisted) {
+      next.set("players", String(table.game.players.length));
+      next.set("game", table.game.id);
+      onSyncGame(table.game.id, table.game.players.length);
+    } else {
+      next.delete("game");
+    }
+    setParams(next, { replace: true });
+  }, [table.game.id, table.game.phase, table.game.players.length, params, setParams, onSyncGame]);
   return <GolfTableView count={count} selection={selection} table={table} />;
 }
 
@@ -439,11 +455,47 @@ export default function GamePage() {
   const { user, loading } = useAuth();
   const [params] = useSearchParams();
   const requested = Number(params.get("players") ?? readStorage("golf.players.v1", 2));
-  const saved = !user && !params.get("room") && !params.has("new") ? readLocalGame(params.get("game") ?? undefined) : null;
-  const count = saved?.game.players.length ?? (Number.isInteger(requested) && requested >= 2 && requested <= 6 ? requested : 2);
+  const requestedGame = params.get("game");
+  const saved = !user && !params.get("room") && !params.has("new") ? readLocalGame(requestedGame ?? undefined) : null;
+  const fallbackCount = Number.isInteger(requested) && requested >= 2 && requested <= 6 ? requested : 2;
   const selection = selectionStyle(params.get("selection"));
+  const tableKey = useRef<{ value: string; synced: string | null; mounted: string | null; count: number; seq: number }>({
+    value: requestedGame ?? `${saved?.game.players.length ?? fallbackCount}:${params.has("new")}`,
+    synced: requestedGame,
+    mounted: null,
+    count: saved?.game.players.length ?? fallbackCount,
+    seq: 0,
+  });
+  const onSyncGame = useCallback((id: string, players: number) => {
+    tableKey.current.synced = id;
+    tableKey.current.mounted = id;
+    tableKey.current.count = players;
+  }, []);
+  const liveMounted = !user && !params.get("room") && !params.has("new") && !!requestedGame && tableKey.current.mounted === requestedGame;
+  const count = saved?.game.players.length ?? (liveMounted ? tableKey.current.count : fallbackCount);
+  if (user || params.get("room")) {
+    tableKey.current.mounted = null;
+  } else if (params.has("new")) {
+    if (tableKey.current.synced !== null || tableKey.current.mounted !== null) {
+      const seq = tableKey.current.seq + 1;
+      tableKey.current = { value: `new:${seq}`, synced: null, mounted: null, count, seq };
+    } else {
+      tableKey.current.count = count;
+    }
+  } else if (requestedGame && requestedGame !== tableKey.current.synced) {
+    tableKey.current = { value: requestedGame, synced: requestedGame, mounted: null, count, seq: tableKey.current.seq };
+  } else if (!requestedGame && (tableKey.current.synced !== null || tableKey.current.mounted !== null || tableKey.current.count !== count)) {
+    const seq = tableKey.current.seq + 1;
+    tableKey.current = { value: `count:${count}:${seq}`, synced: null, mounted: null, count, seq };
+  }
   if (loading) return <main className="loading-page" role="status">Loading your table…</main>;
-  if (!user && params.get("game") && !saved) return <PageLayout title="SAVED GAME"><p>This game has finished or is no longer available.</p><MenuLink to="/play" name="Back to Play" /></PageLayout>;
+  if (!user && !params.get("room") && !params.has("new") && requestedGame && !saved && tableKey.current.mounted !== requestedGame) {
+    return <PageLayout title="SAVED GAME"><p>This game has finished or is no longer available.</p><MenuLink to="/play" name="Back to Play" /></PageLayout>;
+  }
+  if (!user && !params.get("room") && requestedGame && saved?.game.id === requestedGame) {
+    tableKey.current.mounted = requestedGame;
+    tableKey.current.count = count;
+  }
   return <><Helmet><title>{`Play Golf · ${count} Players`}</title></Helmet>{user || params.get("room")
-    ? <ServerBotGame count={count} selection={selection} /> : <GolfTable key={params.get("game") ?? count} count={count} selection={selection} />}</>;
+    ? <ServerBotGame count={count} selection={selection} /> : <GolfTable key={tableKey.current.value} count={count} selection={selection} onSyncGame={onSyncGame} />}</>;
 }

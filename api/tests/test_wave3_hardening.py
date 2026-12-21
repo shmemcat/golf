@@ -214,3 +214,141 @@ def test_wins_leaderboard_tie_breaker_matches_achievements_and_skips_active_rows
     ach = clients().get("/api/golf/leaderboard?mode=achievements").json["all_time"]
     assert ach[0]["username"] == "alpha"
     assert [row["username"] for row in ach[1:]] == ["Beta", "Zebra"]
+
+
+def test_publish_evicts_removed_sockets_from_connections_and_spectators(app, clients):
+    host, p2, p3, spectator = clients(1), clients(2), clients(3), clients(4)
+    code = create(host, 3, "multiplayer")["code"]
+    assert post(p2, "/lobbies/join", {"code": code}).status_code == 200
+    assert post(p3, "/lobbies/join", {"code": code}).status_code == 200
+    assert action(host, code, "start").status_code == 200
+    tick(app)
+
+    s_host = app.extensions["socketio"].test_client(
+        app, namespace="/golf", flask_test_client=host,
+        auth={"csrf_token": host.golf_token}, headers={"Origin": "http://localhost:3003"},
+    )
+    s_p2 = app.extensions["socketio"].test_client(
+        app, namespace="/golf", flask_test_client=p2,
+        auth={"csrf_token": p2.golf_token}, headers={"Origin": "http://localhost:3003"},
+    )
+    s_p3 = app.extensions["socketio"].test_client(
+        app, namespace="/golf", flask_test_client=p3,
+        auth={"csrf_token": p3.golf_token}, headers={"Origin": "http://localhost:3003"},
+    )
+    s_spec = app.extensions["socketio"].test_client(
+        app, namespace="/golf", flask_test_client=spectator,
+        auth={"csrf_token": spectator.golf_token}, headers={"Origin": "http://localhost:3003"},
+    )
+    try:
+        for sock in (s_host, s_p2, s_p3, s_spec):
+            assert sock.emit("golf:subscribe", {"code": code}, namespace="/golf", callback=True)["ok"]
+        s_p2.get_received("/golf")
+
+        # p2 leaves via another tab while s_p2 stays open on the socket.
+        assert action(p2, code, "leave").status_code == 200
+        removed_events = [e["args"][0] for e in s_p2.get_received("/golf") if e["name"] == "golf:removed"]
+        assert len(removed_events) == 1
+        assert removed_events[0]["code"] == code
+
+        runtime = app.extensions["golf_runtime"]
+        assert not any(c == code and actor == "account:2" for c, actor in runtime.connections.values())
+        assert not any(c == code and actor == "account:2" for c, actor in runtime.spectators.values())
+
+        # Later room updates must not re-emit golf:removed to the evicted socket.
+        assert action(host, code, "reveal", index=0).status_code == 200
+        assert s_p2.get_received("/golf") == []
+
+        # If a spectator becomes rejected (e.g. room pruned), publish also evicts them from spectators.
+        with app.app_context():
+            row = db.session.get(Room, code)
+            data = dict(row.data)
+            data["_storage_pruned"] = True
+            runtime.publish(data)
+        spec_removed = [e["args"][0] for e in s_spec.get_received("/golf") if e["name"] == "golf:removed"]
+        assert len(spec_removed) == 1
+        assert not any(c == code and actor == "account:4" for c, actor in runtime.spectators.values())
+    finally:
+        for sock in (s_host, s_p2, s_p3, s_spec):
+            if sock.is_connected("/golf"):
+                sock.disconnect(namespace="/golf")
+
+
+def test_evicted_socket_does_not_block_storage_cleanup_or_empty_lobby_detection(app, clients, monkeypatch):
+    from golf_server.storage_cleanup import RETENTION_SECONDS, cleanup_closed_games
+
+    # 1) Closed bot game where the player leaves while their socket stays open can still be compacted.
+    solo = clients(1)
+    bot_code = create(solo, 2, "bot")["code"]
+    s_solo = app.extensions["socketio"].test_client(
+        app, namespace="/golf", flask_test_client=solo,
+        auth={"csrf_token": solo.golf_token}, headers={"Origin": "http://localhost:3003"},
+    )
+    try:
+        assert s_solo.emit("golf:subscribe", {"code": bot_code}, namespace="/golf", callback=True)["ok"]
+        assert action(solo, bot_code, "leave").status_code == 200
+        runtime = app.extensions["golf_runtime"]
+        assert not any(c == bot_code for c, _ in runtime.connections.values())
+        with app.app_context():
+            row = db.session.get(Room, bot_code)
+            closed_at = row.data["_closed_at"]
+            summary = cleanup_closed_games(runtime, now=closed_at + RETENTION_SECONDS + 1)
+            assert summary["rooms_compacted"] == 1
+            assert db.session.get(Room, bot_code).data["_storage_pruned"] is True
+    finally:
+        if s_solo.is_connected("/golf"):
+            s_solo.disconnect(namespace="/golf")
+
+    # 2) In a waiting lobby, once a departed player's socket is evicted, the last seated player's
+    #    disconnect marks the lobby as empty.
+    host, guest = clients(2), clients(3)
+    lobby_code = create(host, 2, "multiplayer")["code"]
+    assert post(guest, "/lobbies/join", {"code": lobby_code}).status_code == 200
+    s_host = app.extensions["socketio"].test_client(
+        app, namespace="/golf", flask_test_client=host,
+        auth={"csrf_token": host.golf_token}, headers={"Origin": "http://localhost:3003"},
+    )
+    s_guest = app.extensions["socketio"].test_client(
+        app, namespace="/golf", flask_test_client=guest,
+        auth={"csrf_token": guest.golf_token}, headers={"Origin": "http://localhost:3003"},
+    )
+    scheduled = []
+    monkeypatch.setattr(app.extensions["socketio"], "start_background_task", lambda fn, *a, **k: scheduled.append(fn))
+    try:
+        assert s_host.emit("golf:subscribe", {"code": lobby_code}, namespace="/golf", callback=True)["ok"]
+        assert s_guest.emit("golf:subscribe", {"code": lobby_code}, namespace="/golf", callback=True)["ok"]
+        # Guest leaves via HTTP while s_guest stays connected.
+        assert action(guest, lobby_code, "leave").status_code == 200
+        # Host disconnects -> lobby must be detected as empty even though s_guest never disconnected.
+        s_host.disconnect(namespace="/golf")
+        runtime = app.extensions["golf_runtime"]
+        assert lobby_code in runtime.empty_lobbies
+        assert scheduled
+    finally:
+        for sock in (s_host, s_guest):
+            if sock.is_connected("/golf"):
+                sock.disconnect(namespace="/golf")
+
+
+@pytest.mark.parametrize("bad_offset", [
+    "-1",
+    "-99999999999999999999999999999",
+    str(2**63),
+    "99999999999999999999999999999",
+    "abc",
+    "1.5",
+    "9" * 5000,
+])
+def test_results_endpoint_rejects_out_of_range_and_invalid_offsets(clients, bad_offset):
+    person = clients(1)
+    resp = person.get(f"/api/golf/results?offset={bad_offset}")
+    assert resp.status_code == 400
+    assert resp.json["error"] == "Invalid results page."
+
+
+def test_results_endpoint_accepts_valid_offsets(clients):
+    person = clients(1)
+    for valid in ("0", "25", str(2**63 - 1)):
+        resp = person.get(f"/api/golf/results?offset={valid}")
+        assert resp.status_code == 200
+        assert resp.json == {"results": [], "next_offset": None}
