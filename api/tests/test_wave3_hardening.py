@@ -248,8 +248,7 @@ def test_publish_evicts_removed_sockets_from_connections_and_spectators(app, cli
         # p2 leaves via another tab while s_p2 stays open on the socket.
         assert action(p2, code, "leave").status_code == 200
         removed_events = [e["args"][0] for e in s_p2.get_received("/golf") if e["name"] == "golf:removed"]
-        assert len(removed_events) == 1
-        assert removed_events[0]["code"] == code
+        assert removed_events == [{"code": code, "reason": "left"}]
 
         runtime = app.extensions["golf_runtime"]
         assert not any(c == code and actor == "account:2" for c, actor in runtime.connections.values())
@@ -286,7 +285,10 @@ def test_evicted_socket_does_not_block_storage_cleanup_or_empty_lobby_detection(
     )
     try:
         assert s_solo.emit("golf:subscribe", {"code": bot_code}, namespace="/golf", callback=True)["ok"]
+        s_solo.get_received("/golf")
         assert action(solo, bot_code, "leave").status_code == 200
+        solo_removed = [e["args"][0] for e in s_solo.get_received("/golf") if e["name"] == "golf:removed"]
+        assert solo_removed == [{"code": bot_code, "reason": "left"}]
         runtime = app.extensions["golf_runtime"]
         assert not any(c == bot_code for c, _ in runtime.connections.values())
         with app.app_context():

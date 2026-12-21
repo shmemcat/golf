@@ -97,7 +97,7 @@ it.each(["subscription", "notification"])("offers to rejoin an expired lobby sea
     const socket = transport.sockets.at(-1);
     if (source === "notification") socket.handlers["golf:removed"]({ reason: "disconnected" });
     else {
-      transport.reply = { ok: false, code: "NOT_SEATED", error: "You are not seated at this table." };
+      transport.reply = { ok: false, code: "NOT_SEATED", reason: "disconnected", error: "You are not seated at this table." };
       socket.handlers.connect();
     }
   });
@@ -320,3 +320,145 @@ it("does not reconnect or overwrite removedReason on wake after in-game removal"
   expect(socket.emit).toHaveBeenCalledTimes(emitsAfterRemoval);
   expect(room.removedReason).toBe("idle");
 });
+
+it.each([
+  { label: "golf:removed left", trigger: (socket: any) => socket.handlers["golf:removed"]({ reason: "left" }), expectedReason: "left" },
+  { label: "golf:removed account_deleted", trigger: (socket: any) => socket.handlers["golf:removed"]({ reason: "account_deleted" }), expectedReason: "account_deleted" },
+  { label: "golf:removed missing reason", trigger: (socket: any) => socket.handlers["golf:removed"]({}), expectedReason: "removed" },
+  {
+    label: "golf:subscribe NOT_SEATED left",
+    trigger: (socket: any) => {
+      transport.reply = { ok: false, code: "NOT_SEATED", reason: "left", error: "You are not seated at this table." };
+      socket.handlers.connect();
+    },
+    expectedReason: "left",
+  },
+])("does not auto-rejoin a waiting lobby on $label (two-tab leave / non-disconnect removal)", async ({ trigger, expectedReason }) => {
+  const lobby: RoomState = { ...roomFixture(), game: null, stage: "lobby" };
+  transport.reply = { ok: true, state: lobby };
+  const fetcher = vi.fn(async (path: string) => {
+    if (path === "/api/account/session") return response({ user: null, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: null, csrf_token: "golf" });
+    return response({ state: lobby });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  function AutoJoinProbe() {
+    room = useGolfRoom("ABC234", null, true);
+    return null;
+  }
+  render(<AuthProvider><AutoJoinProbe /></AuthProvider>);
+  await waitFor(() => expect(room.connected).toBe(true));
+  const initialRoomGets = fetcher.mock.calls.filter(([path]) => path === "/api/golf/rooms/ABC234").length;
+  const socket = transport.sockets.at(-1);
+
+  act(() => trigger(socket));
+
+  expect(room.connected).toBe(false);
+  expect(room.removedReason).toBe(expectedReason);
+  expect(room.needsJoin).toBe(false);
+  expect(socket.disconnect).toHaveBeenCalled();
+
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/lobbies/join")).toHaveLength(0);
+  expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/rooms/ABC234")).toHaveLength(initialRoomGets);
+
+  // Wake events after leaving must not reconnect or rejoin.
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  try {
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
+    });
+  } finally {
+    visibility.mockRestore();
+  }
+  expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/lobbies/join")).toHaveLength(0);
+});
+
+it("auto-rejoins a waiting lobby when autoJoin is enabled and seat expired from disconnect", async () => {
+  const lobby: RoomState = { ...roomFixture(), game: null, stage: "lobby" };
+  let seated = true;
+  transport.reply = { ok: true, state: lobby };
+  const fetcher = vi.fn(async (path: string) => {
+    if (path === "/api/account/session") return response({ user: null, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: null, csrf_token: "golf" });
+    if (path === "/api/golf/lobbies/join") {
+      seated = true;
+      return response({ state: lobby });
+    }
+    return seated ? response({ state: lobby }) : response({ error: "You are not seated at this table.", code: "NOT_SEATED" }, 403);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  function AutoJoinProbe() {
+    room = useGolfRoom("ABC234", null, true);
+    return null;
+  }
+  render(<AuthProvider><AutoJoinProbe /></AuthProvider>);
+  await waitFor(() => expect(room.connected).toBe(true));
+
+  seated = false;
+  act(() => transport.sockets.at(-1).handlers["golf:removed"]({ reason: "disconnected" }));
+  await waitFor(() => expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/lobbies/join")).toHaveLength(1));
+  await waitFor(() => expect(room.connected).toBe(true));
+  expect(room.removedReason).toBeNull();
+});
+
+it.each(["ok", "lost_response_not_seated", "lost_response_unavailable"] as const)(
+  "handles single-tab leave race when golf:removed arrives before POST /actions resolves (%s)",
+  async mode => {
+    const lobby: RoomState = { ...roomFixture(), game: null, stage: "lobby" };
+    transport.reply = { ok: true, state: lobby };
+    let resolveLeave!: (value: Response | PromiseLike<Response>) => void;
+    let rejectLeave!: (reason?: unknown) => void;
+    let postCalls = 0;
+    const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === "/api/account/session") return response({ user: null, csrf_token: "shared" });
+      if (path === "/api/golf/session") return response({ user: null, csrf_token: "golf" });
+      if (path === "/api/golf/rooms/ABC234/actions" && init?.method === "POST") {
+        postCalls += 1;
+        if (postCalls === 1) {
+          return await new Promise<Response>((resolve, reject) => {
+            resolveLeave = resolve;
+            rejectLeave = reject;
+          });
+        }
+        if (mode === "lost_response_not_seated") {
+          return response({ error: "You are not seated at this table.", code: "NOT_SEATED" }, 403);
+        }
+        throw new TypeError("Network lost");
+      }
+      return response({ state: lobby });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    function AutoJoinProbe() {
+      room = useGolfRoom("ABC234", null, true);
+      return null;
+    }
+    render(<AuthProvider><AutoJoinProbe /></AuthProvider>);
+    await waitFor(() => expect(room.connected).toBe(true));
+    const socket = transport.sockets.at(-1);
+
+    let leavePromise!: Promise<boolean>;
+    act(() => { leavePromise = room.command("leave"); });
+    await waitFor(() => expect(postCalls).toBe(1));
+
+    // Socket emits golf:removed { reason: "left" } before HTTP POST /actions settles.
+    act(() => socket.handlers["golf:removed"]({ reason: "left" }));
+    expect(socket.disconnect).toHaveBeenCalled();
+    expect(room.connected).toBe(false);
+    expect(room.state).not.toBeNull();
+    expect(room.removedReason).toBeNull();
+    expect(room.error).toBe("");
+    expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/lobbies/join")).toHaveLength(0);
+
+    let result = false;
+    await act(async () => {
+      if (mode === "ok") resolveLeave(response({ state: { left: true } }));
+      else rejectLeave(new TypeError("Lost response"));
+      result = await leavePromise;
+    });
+    expect(result).toBe(true);
+    expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/lobbies/join")).toHaveLength(0);
+  },
+);

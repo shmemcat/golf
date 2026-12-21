@@ -309,3 +309,79 @@ def test_starting_with_a_sleeping_member_keeps_their_seat_until_they_return(lobb
     assert not state(people[1], code)['idleWarning']
     advance(60)
     assert len(state(people[0], code)['seats']) == 3
+
+
+def test_explicit_lobby_leave_emits_left_reason_and_reports_it_on_subscribe(app, lobby):
+    people, sockets, connect, code, runtime, advance, clock = lobby
+    guest = people[1]
+    sockets[1].get_received('/golf')
+
+    assert action(guest, code, 'leave').status_code == 200
+    removed = [e['args'][0] for e in sockets[1].get_received('/golf') if e['name'] == 'golf:removed']
+    assert removed == [{'code': code, 'reason': 'left'}]
+
+    resub = sockets[1].emit('golf:subscribe', {'code': code}, namespace='/golf', callback=True)
+    assert resub['ok'] is False
+    assert resub['code'] == 'NOT_SEATED'
+    assert resub['reason'] == 'left'
+
+    # Intentionally rejoining the waiting lobby clears the stale removal reason.
+    assert post(guest, '/lobbies/join', {'code': code}).status_code == 200
+    with app.app_context():
+        assert 'removed' not in db.session.get(Room, code).data or guest_actor_absent(db.session.get(Room, code).data, 'left')
+
+
+def guest_actor_absent(data, reason):
+    return reason not in data.get('removed', {}).values()
+
+
+def test_lobby_disconnect_expiry_reports_disconnected_reason_and_leave_cancels_stale_timer(app, clients, monkeypatch):
+    host, guest = clients(1), clients(2)
+    code = create(host, 3, 'multiplayer')['code']
+    assert post(guest, '/lobbies/join', {'code': code}).status_code == 200
+
+    scheduled = []
+    monkeypatch.setattr(app.extensions['socketio'], 'sleep', lambda _seconds: None)
+    monkeypatch.setattr(app.extensions['socketio'], 'start_background_task', lambda fn, *a, **k: scheduled.append(fn))
+
+    s_host = app.extensions['socketio'].test_client(
+        app, namespace='/golf', flask_test_client=host,
+        auth={'csrf_token': host.golf_token}, headers={'Origin': 'http://localhost:3003'})
+    s_guest = app.extensions['socketio'].test_client(
+        app, namespace='/golf', flask_test_client=guest,
+        auth={'csrf_token': guest.golf_token}, headers={'Origin': 'http://localhost:3003'})
+    try:
+        assert s_host.emit('golf:subscribe', {'code': code}, namespace='/golf', callback=True)['ok']
+        assert s_guest.emit('golf:subscribe', {'code': code}, namespace='/golf', callback=True)['ok']
+
+        # Disconnect guest -> run disconnect expiry task -> subscribe reports reason='disconnected'.
+        s_guest.disconnect(namespace='/golf')
+        assert len(scheduled) == 1
+        scheduled.pop()()
+        s_guest_re = app.extensions['socketio'].test_client(
+            app, namespace='/golf', flask_test_client=guest,
+            auth={'csrf_token': guest.golf_token}, headers={'Origin': 'http://localhost:3003'})
+        try:
+            reply = s_guest_re.emit('golf:subscribe', {'code': code}, namespace='/golf', callback=True)
+            assert reply['ok'] is False
+            assert reply['code'] == 'NOT_SEATED'
+            assert reply['reason'] == 'disconnected'
+
+            # Rejoin, disconnect to schedule a timer, explicitly leave, then rejoin again:
+            # the stale timer from before the explicit leave must NOT evict the new seat.
+            assert post(guest, '/lobbies/join', {'code': code}).status_code == 200
+            assert s_guest_re.emit('golf:subscribe', {'code': code}, namespace='/golf', callback=True)['ok']
+            s_guest_re.disconnect(namespace='/golf')
+            assert len(scheduled) == 1
+            stale_timer = scheduled.pop()
+            assert action(guest, code, 'leave').status_code == 200
+            assert post(guest, '/lobbies/join', {'code': code}).status_code == 200
+            stale_timer()
+            assert state(guest, code)['mySeat'] == 1
+        finally:
+            if s_guest_re.is_connected('/golf'):
+                s_guest_re.disconnect(namespace='/golf')
+    finally:
+        for sock in (s_host, s_guest):
+            if sock.is_connected('/golf'):
+                sock.disconnect(namespace='/golf')

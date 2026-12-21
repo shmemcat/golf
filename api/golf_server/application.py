@@ -306,7 +306,10 @@ def create_app(config=None, *, accounts=None):
             who = socket_actor()
             return {"ok": True, "state": runtime.subscribe(request.sid, who, value.get("code", ""))}
         except (Rejected, AccountsUnavailable) as error:
-            return {"ok": False, "error": str(error), "code": getattr(error, "code", "ACCOUNTS_UNAVAILABLE")}
+            reply = {"ok": False, "error": str(error), "code": getattr(error, "code", "ACCOUNTS_UNAVAILABLE")}
+            if getattr(error, "reason", None):
+                reply["reason"] = error.reason
+            return reply
 
     @socketio.on("golf:action", namespace=NAMESPACE)
     def socket_action(value):

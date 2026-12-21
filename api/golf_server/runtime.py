@@ -23,9 +23,10 @@ ACTIONS = ("start", "close", "leave", "reveal", "advance", "restart", "draw", "r
 
 
 class Rejected(ValueError):
-    def __init__(self, message, code="INVALID_MOVE"):
+    def __init__(self, message, code="INVALID_MOVE", reason=None):
         super().__init__(message)
         self.code = code
+        self.reason = reason
 
 
 class GolfRuntime:
@@ -94,11 +95,17 @@ class GolfRuntime:
             raise Rejected("This lobby was not found.", "NOT_FOUND")
         return row
 
+    def removed_reason(self, data, actor):
+        return data.get("removed", {}).get(actor) or next(
+            (p.get("removedReason") for p in data["seats"] if p["actor"] == actor),
+            None,
+        )
+
     def seat(self, data, actor):
         for i, person in enumerate(data["seats"]):
             if person["actor"] == actor and not person.get("left"):
                 return i
-        raise Rejected("You are not seated at this table.", "NOT_SEATED")
+        raise Rejected("You are not seated at this table.", "NOT_SEATED", reason=self.removed_reason(data, actor))
 
     def reviewing_hole(self, data, seat):
         return bool(data.get("previousHole")) and seat not in data["ready"]
@@ -194,7 +201,7 @@ class GolfRuntime:
             except Rejected:
                 self.connections.pop(sid, None)
                 self.spectators.pop(sid, None)
-                reason = data.get("removed", {}).get(actor) or next((p.get("removedReason") for p in data["seats"] if p["actor"] == actor), None)
+                reason = self.removed_reason(data, actor)
                 self.socketio.emit("golf:removed", {"code": code, "reason": reason}, to=sid, namespace=NAMESPACE)
 
     def active_rooms(self, actor):
@@ -457,6 +464,7 @@ class GolfRuntime:
             ensure_capacity(open_games(actor["key"]))
             if not data["seats"]:
                 data["host"] = actor["key"]
+            data.get("removed", {}).pop(actor["key"], None)
             data["seats"].append(self.person(actor, name))
             if actor["key"].startswith("guest:"):
                 self._clear_claimed_guest(actor["key"])
@@ -645,7 +653,7 @@ class GolfRuntime:
                 return self.view(data, actor["key"])
             if action == "leave":
                 if data["mode"] == "multiplayer":
-                    self.remove_participant(data, seat)
+                    self.remove_participant(data, seat, "left")
                     self.save(row, data, "left", seat)
                     return {"left": True}
                 person = data["seats"][seat]
@@ -682,6 +690,7 @@ class GolfRuntime:
                         data["host"] = data["seats"][0]["actor"]
                     if not any(not p["isBot"] and not p.get("left") for p in data["seats"]):
                         data.update(closed=True, closedReason="empty", stage="closed", motion=None, next=None)
+                data.setdefault("removed", {})[actor["key"]] = "left"
                 data["receipts"].pop(actor["key"], None)
                 self.save(row, data, "left", seat)
                 return {"left": True}
@@ -821,10 +830,11 @@ class GolfRuntime:
             return "There aren’t enough players to continue. The lobby has closed."
         return "The host closed this lobby."
 
-    def remove_participant(self, data, seat, reason=None):
+    def remove_participant(self, data, seat, reason="removed"):
         """Keep every seat-indexed board, animation and timer aligned after a departure."""
         self.record_completed_holes(data)
         person = data["seats"][seat]
+        self.lobby_departures.pop((data["code"], person["actor"]), None)
         game = data.get("game")
         finished = game and game["phase"] == "game-over"
         if finished:

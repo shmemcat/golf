@@ -15,6 +15,8 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
   const [connected, setConnected] = useState(false);
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
+  const leaving = useRef(false);
+  const deferredRemoval = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt(n => n + 1), []);
   const accept = useCallback((next: RoomState) => {
@@ -34,6 +36,8 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
     setError("");
     setNeedsJoin(false);
     setRemovedReason(null);
+    leaving.current = false;
+    deferredRemoval.current = null;
     let removed = false;
     let retryTimer: number | undefined;
     let retryAttempt = 0;
@@ -66,29 +70,36 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
           });
       },
     });
-    const noLongerSeated = (reason: string) => {
+    const noLongerSeated = (reason: string, message = "You’re no longer seated at this table.") => {
       if (removed) return;
       removed = true;
       clearRetry();
       socket.disconnect();
       setConnected(false);
-      if (latest.current && !latest.current.game) {
+      if (latest.current && !latest.current.game && reason === "disconnected") {
         latest.current = null;
         setState(null);
         setNeedsJoin(!autoJoin);
+        setError(message);
         if (autoJoin) setAttempt(n => n + 1);
-      } else setRemovedReason(reason);
+      } else if (leaving.current && reason === "left") {
+        deferredRemoval.current = reason;
+      } else {
+        setError(message);
+        setRemovedReason(reason);
+      }
     };
     socket.on("golf:state", (next: RoomState) => { if (alive && !removed) accept(next); });
-    socket.on("golf:removed", (event: { reason?: string } = {}) => { if (alive && !removed) { noLongerSeated(event.reason || "removed"); setError("You’re no longer seated at this table."); } });
+    socket.on("golf:removed", (event: { reason?: string | null } = {}) => { if (alive && !removed) noLongerSeated(event.reason || "removed"); });
     const subscribe = () => {
       if (!alive || removed) return;
       clearRetry();
       retryAttempt = 0;
-      socket.emit("golf:subscribe", { code }, (reply: { ok: boolean; state?: RoomState; error?: string }) => {
+      socket.emit("golf:subscribe", { code }, (reply: { ok: boolean; state?: RoomState; error?: string; code?: string; reason?: string | null }) => {
         if (!alive || removed) return;
         if (reply.ok && reply.state) { accept(reply.state); setConnected(true); setError(""); }
-        else { setConnected(false); setError(reply.error || "Couldn’t join the table."); if ((reply as { code?: string }).code === "NOT_SEATED") noLongerSeated("removed"); }
+        else if (reply.code === "NOT_SEATED") noLongerSeated(reply.reason || "removed", reply.error || "Couldn’t join the table.");
+        else { setConnected(false); setError(reply.error || "Couldn’t join the table."); }
       });
     };
     socket.on("connect", subscribe);
@@ -116,6 +127,11 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
     if (!state || busy.current) return false;
     if (state.mySeat === null) return action === "leave";
     busy.current = true;
+    let left = false;
+    if (action === "leave") {
+      leaving.current = true;
+      deferredRemoval.current = null;
+    }
     setPending(true);
     setError("");
     // Keep the command bound to the board that rendered the clicked control.
@@ -129,15 +145,26 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
         response = await golfPost(roomPath(code) + "/actions", payload);
       }
       if (!("left" in response.state)) accept(response.state);
+      left = action === "leave";
       return true;
     } catch (e) {
-      if (action === "leave" && e instanceof GolfError && e.code === "NOT_SEATED") return true;
+      if (action === "leave" && (deferredRemoval.current === "left" || (e instanceof GolfError && e.code === "NOT_SEATED"))) {
+        left = true;
+        return true;
+      }
       setError(e instanceof Error ? e.message : "Please try that move again.");
       if (e instanceof GolfError && e.code === "STALE_STATE") {
         try { accept((await golfGet<{ state: RoomState }>(roomPath(code))).state); } catch { /* Keep the original error visible. */ }
       }
       return false;
-    } finally { busy.current = false; setPending(false); }
+    } finally {
+      if (action === "leave") {
+        if (!left) leaving.current = false;
+        deferredRemoval.current = null;
+      }
+      busy.current = false;
+      setPending(false);
+    }
   }, [code, state, accept]);
   return { state, error, connected, pending, command, retry, needsJoin, removedReason };
 }

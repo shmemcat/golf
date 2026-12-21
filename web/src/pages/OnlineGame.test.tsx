@@ -642,3 +642,52 @@ it("reduces the visible table when a player leaves a three-player game", async (
   expect(screen.queryByText("Friend 0")).not.toBeInTheDocument();
   expect(screen.getAllByText("Friend 1").length).toBeGreaterThan(0);
 });
+
+it("shows removed state without auto-rejoining when another tab leaves a waiting lobby", async () => {
+  const lobby = { ...roomFixture(2, 1), game: null, stage: "lobby" };
+  transport.reply = lobby;
+  const fetcher = vi.fn(async (path: string) => {
+    if (path === "/api/account/session") return response({ user: account, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: account, csrf_token: "golf" });
+    return response({ state: lobby });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<MemoryRouter initialEntries={["/game/lobby/ABC234"]}><Providers><App /></Providers></MemoryRouter>);
+  await screen.findByRole("list", { name: "Players in lobby" });
+
+  act(() => transport.handlers["golf:removed"]({ code: lobby.code, reason: "left" }));
+  expect(await screen.findByText("REMOVED FROM GAME")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("You’re no longer seated at this table.");
+  expect(screen.getByRole("link", { name: "Back to Play" })).toBeInTheDocument();
+  expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/lobbies/join")).toHaveLength(0);
+});
+
+it("leaves a waiting lobby cleanly without flashing or rejoining when golf:removed beats POST /actions", async () => {
+  const lobby = { ...roomFixture(2, 1), game: null, stage: "lobby" };
+  transport.reply = lobby;
+  let resolveLeave!: (value: Response) => void;
+  const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/account/session") return response({ user: account, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: account, csrf_token: "golf" });
+    if (path === "/api/golf/active") return response({ rooms: [] });
+    if (path === "/api/golf/rooms/ABC234/actions" && init?.method === "POST") {
+      return await new Promise<Response>(resolve => { resolveLeave = resolve; });
+    }
+    return response({ state: lobby });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<MemoryRouter initialEntries={["/game/lobby/ABC234"]}><Providers><App /></Providers></MemoryRouter>);
+  await screen.findByRole("list", { name: "Players in lobby" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Leave Lobby" }));
+  await waitFor(() => expect(resolveLeave).toBeTypeOf("function"));
+
+  act(() => transport.handlers["golf:removed"]({ code: lobby.code, reason: "left" }));
+  expect(screen.queryByText("REMOVED FROM GAME")).not.toBeInTheDocument();
+  expect(screen.queryByText("Finding your table…")).not.toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "Players in lobby" })).toBeInTheDocument();
+
+  await act(async () => { resolveLeave(response({ state: { left: true } })); });
+  await screen.findByRole("heading", { name: "PLAY" });
+  expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/lobbies/join")).toHaveLength(0);
+});
