@@ -46,6 +46,9 @@ const MUSIC_FILES = [
   "alex-morgan-cocktail-jazz-556233.mp3",
   "alex-morgan-jazz-cocktail-lounge-music-556246.mp3",
   "alex-morgan-jazz-rainy-lounge-music-556235.mp3",
+  "alex-morgan-saxophone-jazz-restaurant-567542.mp3",
+  "alex-morgan-saxophone-jazz-coffee-shop-567545.mp3",
+  "alex-morgan-saxophone-jazz-study-session-567544.mp3",
 ];
 function shuffleMusic(previous?: string): string[] {
   const files = [...MUSIC_FILES];

@@ -21,7 +21,7 @@ Part of [Cards](https://cards.shmem.dev/), alongside
 - **Global leaderboards** — Bot and Multiplayer rankings, with monthly and all-time winners
 - **Shared accounts** — one Cards sign-in, profile icons, email editing, password recovery, and account deletion
 - **Auto-save & resume** — browser saves for guest solo games; persistent rooms and server-verified results for signed-in and online play
-- **Sound & music** — card effects, separate volume controls, optional turn sounds, and a shuffled seven-track jazz playlist
+- **Sound & music** — card effects, separate volume controls, optional turn sounds, and a shuffled ten-track jazz playlist
 - **Animations & responsive design** — opening flips, card flights, compact mobile tables, swipeable boards, and light and dark themes
 
 ## Tech Stack
@@ -307,7 +307,7 @@ and Euchre.
 - **Icons:** the same licensed Font Awesome Pro packages as the sister sites.
 - **Golf logo:** editable SVG in `web/public/icons/golf.svg`. The small navigation brand retains the Font Awesome Regular mark.
 - **Argyle card back:** native SVG with alternating translucent diamonds, stitching, and a border. Light mode uses tonal sage; dark mode uses forest green. The two palettes fade together with the theme. Regenerate both palettes' regular and miniature assets with `node scripts/generate-card-back.mjs`.
-- **Background music:** seven user-supplied tracks by [Alex Morgan](https://pixabay.com/users/alex-morgan-54692529/) in `web/public/sounds/`: “Jazz Cocktail Bar Music” (`backgroundmusic.mp3`), “Jazz Restaurant Music” (556244), “Jazz Dinner Restaurant Music” (556236), “Jazz Bar Restaurant Music” (564253), “Cocktail Jazz” (556233), “Jazz Cocktail Lounge Music” (556246), and “Jazz Rainy Lounge Music” (556235).
+- **Background music:** ten user-supplied tracks by [Alex Morgan](https://pixabay.com/users/alex-morgan-54692529/) in `web/public/sounds/`: “Jazz Cocktail Bar Music” (`backgroundmusic.mp3`), “Jazz Restaurant Music” (556244), “Jazz Dinner Restaurant Music” (556236), “Jazz Bar Restaurant Music” (564253), “Cocktail Jazz” (556233), “Jazz Cocktail Lounge Music” (556246), “Jazz Rainy Lounge Music” (556235), “Saxophone Jazz Restaurant” (567542), “Saxophone Jazz Coffee Shop” (567545), and “Saxophone Jazz Study Session” (567544).
 
 Each shuffled music round plays every track once, then reshuffles without
 repeating the previous round's last song first. Pausing and resuming music keeps
