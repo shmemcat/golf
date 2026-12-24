@@ -127,6 +127,8 @@ def account_statistics(user_id):
 
 
 def leaderboard(mode, accounts):
+    if accounts is None:
+        return {"monthly": [], "all_time": []}
     if mode == "achievements":
         return {"monthly": [], "all_time": achievement_rankings(accounts)}
     from sqlalchemy import func
@@ -139,9 +141,13 @@ def leaderboard(mode, accounts):
         if monthly:
             query = query.filter(Result.completed_at >= month)
         rows = query.group_by(Result.user_id).order_by(func.count(Result.game_id).desc(), Result.user_id).all()
-        # Profiles come only from Cards; deleted/private account identities disappear.
+        # Profiles come only from Cards; deleted/private/unverified account identities disappear.
         profiles = accounts.public_profiles([uid for uid, _ in rows])
-        visible = [(profiles[uid], wins) for uid, wins in rows if uid in profiles]
+        visible = [
+            (profiles[uid], wins)
+            for uid, wins in rows
+            if uid in profiles and profiles[uid].email_verified
+        ]
         visible.sort(key=lambda item: (-item[1], item[0].username.lower(), item[0].id))
         return [{"rank": i + 1, "username": p.username, "profile_icon": p.profile_icon, "games_won": wins} for i, (p, wins) in enumerate(visible[:10])]
     return {"monthly": rankings(True), "all_time": rankings(False)}
@@ -153,6 +159,8 @@ def achievement_count(stats):
 
 
 def achievement_rankings(accounts):
+    if accounts is None:
+        return []
     deleted_ids = db.session.query(DeletedUser.user_id)
     unlocks = defaultdict(set)
     for uid, achievement_id in db.session.query(
@@ -172,7 +180,11 @@ def achievement_rankings(accounts):
         if count > 0:
             counts[uid] = count
     profiles = accounts.public_profiles(list(counts))
-    visible = [(profiles[uid], count) for uid, count in counts.items() if uid in profiles]
+    visible = [
+        (profiles[uid], count)
+        for uid, count in counts.items()
+        if uid in profiles and profiles[uid].email_verified
+    ]
     visible.sort(key=lambda item: (-item[1], item[0].username.lower(), item[0].id))
     return [{"rank": i + 1, "username": p.username, "profile_icon": p.profile_icon, "achievement_count": count}
             for i, (p, count) in enumerate(visible[:10])]

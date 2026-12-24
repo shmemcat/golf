@@ -69,3 +69,92 @@ def test_saved_results_are_recalculated_for_all_time_and_both_modes(app, clients
         assert stats["win_rate"] == 50
     with app.app_context():
         assert Result.query.count() == 10
+
+
+def test_unverified_accounts_are_excluded_from_all_leaderboards(app, clients):
+    from golf_server.models import AchievementUnlock
+    from golf_server.time_utils import utcnow
+
+    now = utcnow()
+    last_month = now.replace(day=1) - timedelta(days=1)
+    with app.app_context():
+        for uid in (1, 2):
+            for mode in ("bot", "multiplayer"):
+                db.session.add(Result(
+                    game_id=f"{mode}-month-{uid}", user_id=uid, mode=mode, status="completed",
+                    won=True, score=0, started_at=now, completed_at=now, detail={"holes": [0]},
+                ))
+                db.session.add(Result(
+                    game_id=f"{mode}-old-{uid}", user_id=uid, mode=mode, status="completed",
+                    won=True, score=0, started_at=last_month, completed_at=last_month, detail={"holes": [0]},
+                ))
+            db.session.add(AchievementUnlock(user_id=uid, achievement_id="geezer"))
+        db.session.commit()
+
+    app.extensions["accounts"].unverified.add(2)
+    guest = clients()
+    for mode in ("bot", "multiplayer"):
+        data = guest.get(f"/api/golf/leaderboard?mode={mode}").json
+        assert [row["username"] for row in data["monthly"]] == ["Player 1"]
+        assert [row["username"] for row in data["all_time"]] == ["Player 1"]
+
+    ach = guest.get("/api/golf/leaderboard?mode=achievements").json
+    assert ach["monthly"] == []
+    assert [row["username"] for row in ach["all_time"]] == ["Player 1"]
+
+
+def test_standalone_dev_mode_defaults_and_strict_default_safety(tmp_path, monkeypatch):
+    from golf_server.account_remote import RemoteAccounts
+    from golf_server.application import create_app
+
+    for key in (
+        "GOLF_STANDALONE_DEV",
+        "GOLF_DATABASE_URL",
+        "DATABASE_URL",
+        "GOLF_SECRET_KEY",
+        "CARDS_ACCOUNTS_URL",
+        "CARDS_SERVICE_TOKEN",
+        "CARDS_GAME_ACCOUNT_TOKENS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    # Default (non-standalone) mode still rejects missing DB URL / secret key.
+    with pytest.raises(ValueError, match="GOLF_SECRET_KEY"):
+        create_app({"TESTING": True, "START_GOLF_WORKER": False})
+
+    # Explicit standalone dev mode creates schema, supports guest-only play, and returns empty leaderboards.
+    standalone = create_app({
+        "TESTING": True,
+        "START_GOLF_WORKER": False,
+        "GOLF_STANDALONE_DEV": True,
+        "SQLALCHEMY_DATABASE_URI": "sqlite:///" + (tmp_path / "standalone.sqlite").as_posix(),
+    })
+    try:
+        assert standalone.extensions["accounts"] is None
+        client = standalone.test_client()
+        assert client.get("/ready").status_code == 200
+        sess = client.get("/api/golf/session")
+        assert sess.status_code == 200 and sess.json["user"] is None
+        headers = {"Origin": "http://localhost:3003", "X-Golf-CSRF": sess.json["csrf_token"]}
+        created = client.post(
+            "/api/golf/bots",
+            json={"players": 2, "requestId": "standalone-guest-1"},
+            headers=headers,
+        )
+        assert created.status_code == 200
+        for mode in ("bot", "multiplayer", "achievements"):
+            assert client.get(f"/api/golf/leaderboard?mode={mode}").json == {"monthly": [], "all_time": []}
+    finally:
+        with standalone.app_context():
+            db.session.remove()
+            db.engine.dispose()
+
+    # Localhost dev origin allowlist covers ports 3000..3019.
+    remote = RemoteAccounts("http://127.0.0.1:5100", "golf-game", "service-token-" * 4)
+    from flask import Flask
+    probe = Flask(__name__)
+    probe.config["CARDS_PUBLIC_URL"] = "http://localhost:3000"
+    with probe.test_request_context(headers={"Origin": "http://localhost:3019"}):
+        assert remote.valid_origin() is True
+    with probe.test_request_context(headers={"Origin": "http://localhost:3020"}):
+        assert remote.valid_origin() is False

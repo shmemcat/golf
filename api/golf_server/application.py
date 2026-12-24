@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 from collections import defaultdict, deque
+from pathlib import Path
 from flask import Flask, jsonify, request, session
 from flask_cors import CORS
 from flask_limiter import Limiter
@@ -18,7 +19,7 @@ from .account_remote import RemoteAccounts
 from .extensions import db
 from .models import AchievementUnlock, DeletedUser, Result, Room
 from .runtime import GolfRuntime, Rejected, NAMESPACE, SOCKET_PATH
-from .schema import schema_ready
+from .schema import schema_ready, upgrade_schema
 from .statistics import account_statistics, leaderboard
 
 TIMINGS = {"deal": .9, "flip": .56, "flight": .6, "opponents": .75,
@@ -27,18 +28,48 @@ TIMINGS = {"deal": .9, "flip": .56, "flight": .6, "opponents": .75,
 
 def create_app(config=None, *, accounts=None):
     app = Flask("golf_server")
+    standalone_dev = bool(
+        (config or {}).get(
+            "GOLF_STANDALONE_DEV",
+            os.environ.get("GOLF_STANDALONE_DEV") == "1",
+        )
+    )
+    default_db_url = os.environ.get("GOLF_DATABASE_URL", os.environ.get("DATABASE_URL", ""))
+    default_secret = os.environ.get("GOLF_SECRET_KEY", "")
+    default_accounts_url = os.environ.get(
+        "CARDS_ACCOUNTS_URL", "" if standalone_dev else "http://127.0.0.1:5100"
+    )
+    if standalone_dev:
+        local = Path(__file__).resolve().parents[1] / ".local"
+        local.mkdir(parents=True, exist_ok=True)
+        if not default_db_url and not (config and config.get("SQLALCHEMY_DATABASE_URI")):
+            default_db_url = f"sqlite:///{(local / 'golf.sqlite').as_posix()}"
+        if not default_secret and not (config and config.get("SECRET_KEY")):
+            secret_file = local / "session-secret"
+            if not secret_file.exists():
+                try:
+                    with secret_file.open("x", encoding="utf-8") as handle:
+                        handle.write(secrets.token_hex(32))
+                except FileExistsError:
+                    pass
+            stored = secret_file.read_text(encoding="utf-8").strip()
+            if len(stored) < 32:
+                stored = secrets.token_hex(32)
+                secret_file.write_text(stored, encoding="utf-8")
+            default_secret = stored
     app.config.from_mapping(
-        SQLALCHEMY_DATABASE_URI=os.environ.get("GOLF_DATABASE_URL", os.environ.get("DATABASE_URL", "")),
+        SQLALCHEMY_DATABASE_URI=default_db_url,
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
-        SECRET_KEY=os.environ.get("GOLF_SECRET_KEY", ""), SESSION_COOKIE_NAME="golf_session",
+        SECRET_KEY=default_secret, SESSION_COOKIE_NAME="golf_session",
         SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=False,
         CARDS_PUBLIC_URL=os.environ.get("CARDS_PUBLIC_URL", "http://localhost:3000"),
-        CARDS_ACCOUNTS_URL=os.environ.get("CARDS_ACCOUNTS_URL", "http://127.0.0.1:5100"),
+        CARDS_ACCOUNTS_URL=default_accounts_url,
         CARDS_SERVICE_ID="golf-game", CARDS_SERVICE_TOKEN=os.environ.get("CARDS_SERVICE_TOKEN", ""),
         GAME_ACCOUNT_TOKENS=json.loads(os.environ.get("CARDS_GAME_ACCOUNT_TOKENS", "{}")),
         TRUSTED_PROXY_HOPS=int(os.environ.get("TRUSTED_PROXY_HOPS", "0")),
         CORS_ORIGINS=os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://localhost:3003,http://127.0.0.1:3003"),
         GOLF_TIMINGS=TIMINGS.copy(), START_GOLF_WORKER=True, MAX_CONTENT_LENGTH=16384,
+        GOLF_STANDALONE_DEV=standalone_dev, AUTO_CREATE_SCHEMA=standalone_dev,
     )
     app.config.update(config or {})
     if not app.config["SQLALCHEMY_DATABASE_URI"] or len(app.config["SECRET_KEY"] or "") < 32:
@@ -58,7 +89,12 @@ def create_app(config=None, *, accounts=None):
     if isinstance(origins, str):
         origins = [o.strip() for o in origins.split(",") if o.strip()]
     app.config["GOLF_ORIGINS"] = set(origins)
-    provider = accounts or RemoteAccounts(app.config["CARDS_ACCOUNTS_URL"], "golf-game", app.config["CARDS_SERVICE_TOKEN"])
+    if accounts is not None:
+        provider = accounts
+    elif standalone_dev and not app.config["CARDS_ACCOUNTS_URL"]:
+        provider = None
+    else:
+        provider = RemoteAccounts(app.config["CARDS_ACCOUNTS_URL"], "golf-game", app.config["CARDS_SERVICE_TOKEN"])
 
     def deletion_token_ready():
         tokens = app.config.get("GAME_ACCOUNT_TOKENS")
@@ -69,6 +105,9 @@ def create_app(config=None, *, accounts=None):
         raise ValueError("Configure a separate accounts-to-Golf callback key")
     app.extensions["accounts"] = provider
     db.init_app(app)
+    if app.config["AUTO_CREATE_SCHEMA"]:
+        with app.app_context():
+            upgrade_schema()
     CORS(app, origins=origins, supports_credentials=True)
     Limiter(key_func=get_remote_address, app=app, default_limits=["300 per minute"], storage_uri="memory://", enabled=not app.testing)
     socketio = SocketIO(app, path=SOCKET_PATH, cors_allowed_origins=origins, async_mode="threading",
@@ -86,8 +125,11 @@ def create_app(config=None, *, accounts=None):
         return value
 
     def actor():
-        provider.refresh()
-        user = provider.cookie_user()
+        if provider is not None:
+            provider.refresh()
+            user = provider.cookie_user()
+        else:
+            user = None
         if user and db.session.get(DeletedUser, user.id):
             raise Rejected("This account is no longer available.", "SIGNED_OUT")
         if user:
@@ -153,7 +195,7 @@ def create_app(config=None, *, accounts=None):
 
     @app.get("/ready")
     def ready():
-        good = schema_ready() and deletion_token_ready()
+        good = schema_ready() and (provider is None or deletion_token_ready())
         return jsonify(status="ready" if good else "not-ready", component="golf-game"), 200 if good else 503
 
     @app.get("/api/golf/session")
@@ -276,7 +318,8 @@ def create_app(config=None, *, accounts=None):
     def socket_actor():
         # Flask-SocketIO reuses the handshake environ: never cache account checks
         # across messages, or logout/deletion would leave an old socket usable.
-        provider.refresh()
+        if provider is not None:
+            provider.refresh()
         return actor()
 
     def socket_guard():
