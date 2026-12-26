@@ -21,6 +21,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   });
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", theme === "dark" ? "#1e302b" : "#dfe6da");
   }, [theme]);
   const toggle = () => {
     const next = theme === "light" ? "dark" : "light";

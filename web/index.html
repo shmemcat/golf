@@ -4,11 +4,21 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#dfe6da" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Golf" />
     <meta
       name="description"
       content="Play the classic card game ⛳ Match pairs, swap cards, and aim for the lowest score 🃏"
     />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg?v=solid-mark" />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href="%BASE_URL%icons/apple-touch-icon.png"
+    />
+    <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
     <link
       rel="preload"
       href="%BASE_URL%fonts/Fraunces-Variable.ttf"
@@ -58,18 +68,24 @@
     <script>
       try {
         const saved = JSON.parse(localStorage.getItem("cards.theme.v1"));
-        document.documentElement.dataset.theme =
+        const theme =
           saved === "light" || saved === "dark"
             ? saved
             : matchMedia("(prefers-color-scheme: dark)").matches
             ? "dark"
             : "light";
+        document.documentElement.dataset.theme = theme;
+        document
+          .querySelector('meta[name="theme-color"]')
+          ?.setAttribute("content", theme === "dark" ? "#1e302b" : "#dfe6da");
       } catch {
-        document.documentElement.dataset.theme = matchMedia(
-          "(prefers-color-scheme: dark)"
-        ).matches
+        const theme = matchMedia("(prefers-color-scheme: dark)").matches
           ? "dark"
           : "light";
+        document.documentElement.dataset.theme = theme;
+        document
+          .querySelector('meta[name="theme-color"]')
+          ?.setAttribute("content", theme === "dark" ? "#1e302b" : "#dfe6da");
       }
     </script>
   </head>
