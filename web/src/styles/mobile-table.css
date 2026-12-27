@@ -58,12 +58,11 @@
     --golf-arrow-height: 92px;
     flex: 0 0 auto;
     position: relative;
-    overflow: clip;
+    overflow: visible;
     padding: 0;
     margin: 0;
   }
-  .golf-table-scroll, .golf-table-viewport { overflow-clip-margin: 8px; }
-  .golf-table { --tableau-gap: 8px; --tableau-row-gap: 10px; margin: 4px 0 0; }
+  .golf-table { --tableau-gap: 8px; --tableau-row-gap: 10px; margin: 0; }
   .golf-seat:not(.golf-seat-human) { --tableau-gap: 6px; }
   .golf-seat[data-position^="bottom"] .golf-seat-marker { order: 0; }
   .golf-seat { gap: 8px; }
@@ -77,7 +76,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     height: auto;
     gap: calc(var(--opponent-card-width) * 1.4 + 18px) 18px;
-    padding: 2px 0 4px;
+    padding: 10px 0 4px;
     align-content: start;
   }
   [data-mobile-layout="overview"] .golf-table[data-players] .golf-seat[data-position] {
@@ -108,16 +107,15 @@
 
   /* Offscreen boards remain mounted for continuous flips and card flights. */
   [data-mobile-layout="cycle"] .golf-game { --player-card-width: var(--mobile-card-width); }
-  [data-mobile-layout="cycle"] .golf-table-viewport { overflow: clip; touch-action: pan-y pinch-zoom; outline-offset: -3px; }
+  [data-mobile-layout="cycle"] .golf-table-viewport { overflow-x: clip; overflow-y: visible; touch-action: pan-y pinch-zoom; outline-offset: -3px; }
   [data-mobile-layout="cycle"] .golf-table {
     height: calc(var(--player-card-width) * 4.2 + 92px);
-    margin: 2px 0 0;
   }
   [data-mobile-layout="cycle"] .golf-table[data-players] .golf-seat[data-position] {
     --card-width: var(--player-card-width);
     --tableau-gap: 10px;
     --tableau-row-gap: 10px;
-    inset: 8px 0 auto;
+    inset: 10px 0 auto;
     width: 100%;
     transform: translateX(calc(var(--seat-offset) * 100%));
     transition: transform .32s cubic-bezier(.22, .68, .26, 1), opacity .26s;
