@@ -1,4 +1,5 @@
 """Regression tests for socket connection cap, flask.g account cache, and JSON 429 responses."""
+import http.client
 import json
 import threading
 import time
@@ -520,6 +521,90 @@ def test_live_websocket_rejects_default_namespace_bad_csrf_and_enforces_cap(app)
             if ws_held.connected:
                 ws_held.close()
         assert _wait_for(lambda: len(eio.sockets) == 0)
+    finally:
+        _close_all_eio(eio)
+        eio.shutdown()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def _raw_http_get(port, path, headers):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", path, headers=headers)
+        resp = conn.getresponse()
+        body = resp.read()
+        return resp.status, body
+    finally:
+        conn.close()
+
+
+def test_malformed_websocket_upgrade_returns_400_and_never_leaks_eio_sessions(app):
+    app.config["MAX_SOCKET_CONNECTIONS"] = 2
+    sio = app.extensions["socketio"].server
+    eio = sio.eio
+    active = app.extensions["active_socket_sids"]
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    ws_path = "/golf/socket.io/?EIO=4&transport=websocket"
+    polling_path = "/golf/socket.io/?EIO=4&transport=polling"
+    ws_url = f"ws://127.0.0.1:{port}{ws_path}"
+
+    try:
+        # 1. WSGI check: Upgrade: websocket without Connection: Upgrade returns 400 with no session leak.
+        wsgi_resp = app.test_client().get(ws_path, headers={"Upgrade": "websocket"})
+        assert wsgi_resp.status_code == 400
+        assert len(eio.sockets) == 0
+        assert len(sio.environ) == 0
+
+        # 2. Live server: repeated malformed WebSocket GETs missing Connection: Upgrade return 400 and do not leak.
+        for headers in (
+            {"Upgrade": "websocket"},
+            {"Upgrade": "websocket", "Connection": "keep-alive"},
+        ):
+            status, _body = _raw_http_get(port, ws_path, headers)
+            assert status == 400
+            assert len(eio.sockets) == 0
+            assert len(sio.environ) == 0
+            assert len(active) == 0
+
+        # 3. Live server: repeated Upgrade: websocket + Connection: Upgrade without valid Sec-WebSocket-* headers
+        #    return 400 (not 500) and close any newly created EIO session immediately.
+        for headers in (
+            {"Upgrade": "websocket", "Connection": "Upgrade"},
+            {"Upgrade": "websocket", "Connection": "keep-alive, Upgrade", "Sec-WebSocket-Version": "13"},
+            {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="},
+            {
+                "Upgrade": "websocket",
+                "Connection": "Upgrade",
+                "Sec-WebSocket-Version": "99",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            },
+        ):
+            status, _body = _raw_http_get(port, ws_path, headers)
+            assert status == 400
+            assert len(eio.sockets) == 0
+            assert len(sio.environ) == 0
+            assert len(active) == 0
+
+        # 4. Under MAX_SOCKET_CONNECTIONS=2, subsequent legitimate polling + WebSocket connects both succeed.
+        poll_status, poll_body = _raw_http_get(port, polling_path, {})
+        assert poll_status == 200
+        assert poll_body.startswith(b"0")
+        assert len(eio.sockets) == 1
+
+        ws_client = simple_websocket.Client.connect(ws_url)
+        try:
+            open_pkt = ws_client.receive(timeout=2)
+            assert open_pkt.startswith("0")
+            assert len(eio.sockets) == 2
+        finally:
+            if ws_client.connected:
+                ws_client.close()
+        assert _wait_for(lambda: len(eio.sockets) == 1)
     finally:
         _close_all_eio(eio)
         eio.shutdown()
