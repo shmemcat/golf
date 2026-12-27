@@ -115,16 +115,113 @@ def create_app(config=None, *, accounts=None):
             upgrade_schema()
     CORS(app, origins=origins, supports_credentials=True)
     Limiter(key_func=get_remote_address, app=app, default_limits=["300 per minute"], storage_uri="memory://", enabled=not app.testing)
-    socketio = SocketIO(app, path=SOCKET_PATH, cors_allowed_origins=origins, async_mode="threading",
-                        manage_session=False, max_http_buffer_size=16384, logger=False, engineio_logger=False)
+    socketio = SocketIO(app, path=SOCKET_PATH, namespaces=[NAMESPACE], cors_allowed_origins=origins,
+                        async_mode="threading", manage_session=False, max_http_buffer_size=16384,
+                        logger=False, engineio_logger=False)
     runtime = GolfRuntime(app, socketio)
     app.extensions["golf_runtime"] = runtime
     app.extensions["cleanup_storage"] = runtime.cleanup_storage
     app.extensions["socketio"] = socketio
     socket_lock = threading.Lock()
     active_sids = set()
+    accepted_eio_sids = set()
+    pending_eio_connects = 0
+    pending_connect_local = threading.local()
     socket_limits = defaultdict(deque)
     app.extensions["active_socket_sids"] = active_sids
+
+    eio = socketio.server.eio
+
+    def prune_closed_eio_sockets():
+        for dead_sid, sock in list(eio.sockets.items()):
+            if sock.closed:
+                eio.sockets.pop(dead_sid, None)
+        accepted_eio_sids.intersection_update(eio.sockets)
+
+    def release_pending_eio_connect():
+        nonlocal pending_eio_connects
+        if getattr(pending_connect_local, "reserved", False):
+            pending_connect_local.reserved = False
+            with socket_lock:
+                pending_eio_connects = max(0, pending_eio_connects - 1)
+
+    def close_eio_session(eio_sid):
+        with socket_lock:
+            accepted_eio_sids.discard(eio_sid)
+            sock = eio.sockets.pop(eio_sid, None)
+        if sock is not None:
+            # Close without wait=True so polling clients never deadlock on queue.join().
+            sock.close(wait=False, abort=True, reason=eio.reason.SERVER_DISCONNECT)
+        else:
+            socketio.server.environ.pop(eio_sid, None)
+
+    orig_eio_connect = eio.handlers["connect"]
+
+    def guarded_eio_connect(eio_sid, environ):
+        nonlocal pending_eio_connects
+        with socket_lock:
+            if getattr(pending_connect_local, "reserved", False):
+                pending_connect_local.reserved = False
+                pending_eio_connects = max(0, pending_eio_connects - 1)
+            accepted_eio_sids.add(eio_sid)
+        return orig_eio_connect(eio_sid, environ)
+
+    orig_eio_disconnect = eio.handlers["disconnect"]
+
+    def guarded_eio_disconnect(eio_sid, reason):
+        with socket_lock:
+            accepted_eio_sids.discard(eio_sid)
+            eio.sockets.pop(eio_sid, None)
+        return orig_eio_disconnect(eio_sid, reason)
+
+    eio.on("connect", guarded_eio_connect)
+    eio.on("disconnect", guarded_eio_disconnect)
+
+    orig_eio_handle_connect = eio._handle_connect
+
+    def guarded_eio_handle_connect(environ, start_response, transport, jsonp_index=None):
+        nonlocal pending_eio_connects
+        limit = app.config["MAX_SOCKET_CONNECTIONS"]
+        with socket_lock:
+            prune_closed_eio_sockets()
+            if max(len(eio.sockets), len(accepted_eio_sids) + pending_eio_connects) >= limit:
+                payload = json.dumps({
+                    "error": "Too many active connections. Please retry shortly.",
+                    "code": "CONNECTION_LIMIT",
+                }).encode("utf-8")
+                return {
+                    "status": "503 SERVICE UNAVAILABLE",
+                    "headers": [
+                        ("Content-Type", "application/json"),
+                        ("Cache-Control", "no-store"),
+                        ("X-Content-Type-Options", "nosniff"),
+                    ],
+                    "response": payload,
+                }
+            pending_eio_connects += 1
+            pending_connect_local.reserved = True
+        try:
+            return orig_eio_handle_connect(environ, start_response, transport, jsonp_index)
+        finally:
+            release_pending_eio_connect()
+
+    eio._handle_connect = guarded_eio_handle_connect
+
+    orig_sio_handle_connect = socketio.server._handle_connect
+
+    def guarded_sio_handle_connect(eio_sid, namespace, data):
+        target_ns = namespace or "/"
+        orig_sio_handle_connect(eio_sid, namespace, data)
+        manager = socketio.server.manager
+        if manager.sid_from_eio_sid(eio_sid, target_ns) is None:
+            still_connected = any(
+                manager.sid_from_eio_sid(eio_sid, ns) is not None
+                for ns in list(manager.get_namespaces())
+            )
+            if not still_connected:
+                close_eio_session(eio_sid)
+
+    socketio.server._handle_connect = guarded_sio_handle_connect
 
     def body():
         value = request.get_json(silent=True)
@@ -343,6 +440,10 @@ def create_app(config=None, *, accounts=None):
             if len(queue) >= 100:
                 raise Rejected("Please slow down and try again.", "RATE_LIMITED")
             queue.append(now)
+
+    @socketio.on("connect", namespace="/")
+    def reject_default_namespace(_auth=None):
+        return False
 
     @socketio.on("connect", namespace=NAMESPACE)
     def connect(auth):

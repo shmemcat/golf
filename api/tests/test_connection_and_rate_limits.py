@@ -1,7 +1,11 @@
 """Regression tests for socket connection cap, flask.g account cache, and JSON 429 responses."""
+import json
 import threading
+import time
 import pytest
+import simple_websocket
 from flask import Flask
+from werkzeug.serving import make_server
 from werkzeug.test import EnvironBuilder
 
 from golf_server.account_contracts import AccountsUnavailable
@@ -217,3 +221,260 @@ def test_game_limit_429_still_returns_creation_rate_limit(app, clients):
     assert blocked.status_code == 429
     assert blocked.headers["Retry-After"] == "60"
     assert blocked.json["code"] == "CREATION_RATE_LIMIT"
+
+
+def _eio_polling_open(client, *, origin=None):
+    headers = {"Origin": origin} if origin is not None else {}
+    res = client.get("/golf/socket.io/?EIO=4&transport=polling", headers=headers)
+    if res.status_code != 200:
+        return res, None
+    text = res.get_data(as_text=True)
+    assert text.startswith("0")
+    return res, json.loads(text[1:])["sid"]
+
+
+def _eio_polling_send(client, eio_sid, payload, *, origin=None):
+    headers = {"Origin": origin} if origin is not None else {}
+    return client.post(
+        f"/golf/socket.io/?EIO=4&transport=polling&sid={eio_sid}",
+        data=payload,
+        content_type="text/plain; charset=utf-8",
+        headers=headers,
+    )
+
+
+def _close_all_eio(eio):
+    for sid, sock in list(eio.sockets.items()):
+        eio.sockets.pop(sid, None)
+        sock.close(wait=False, abort=True)
+
+
+def _wait_for(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def test_default_and_unknown_namespaces_rejected_and_close_eio_session(app, clients):
+    eio = app.extensions["socketio"].server.eio
+    active = app.extensions["active_socket_sids"]
+    person = clients(1)
+
+    try:
+        # 1. Flask-SocketIO test client on default "/" namespace is rejected cleanly.
+        default_test = app.extensions["socketio"].test_client(
+            app,
+            namespace="/",
+            flask_test_client=person,
+            headers={"Origin": "http://localhost:3003"},
+        )
+        assert not default_test.is_connected("/")
+        assert len(active) == 0
+        assert len(eio.sockets) == 0
+
+        # 2. Raw Engine.IO polling connect to "/" rejects and closes the EIO session.
+        res, eio_sid = _eio_polling_open(person, origin="http://localhost:3003")
+        assert res.status_code == 200
+        assert eio_sid in eio.sockets
+        send_res = _eio_polling_send(person, eio_sid, "40", origin="http://localhost:3003")
+        assert send_res.status_code == 200
+        assert len(active) == 0
+        assert len(eio.sockets) == 0
+        # Subsequent polling on that closed EIO session is rejected.
+        after = _eio_polling_send(person, eio_sid, "2", origin="http://localhost:3003")
+        assert after.status_code == 400
+
+        # 3. Unknown namespace "/other" also rejects and closes the EIO session.
+        res, eio_sid = _eio_polling_open(person, origin="http://localhost:3003")
+        assert res.status_code == 200
+        assert len(eio.sockets) == 1
+        _eio_polling_send(person, eio_sid, "40/other,", origin="http://localhost:3003")
+        assert len(active) == 0
+        assert len(eio.sockets) == 0
+    finally:
+        _close_all_eio(eio)
+        eio.shutdown()
+
+
+def test_rejected_golf_connect_closes_eio_session_without_dropping_valid_session(app, clients):
+    app.config["MAX_SOCKET_CONNECTIONS"] = 2
+    eio = app.extensions["socketio"].server.eio
+    active = app.extensions["active_socket_sids"]
+    p1, p2 = clients(1), clients(2)
+
+    try:
+        # Bad CSRF on /golf closes the underlying Engine.IO session immediately.
+        res, bad_sid = _eio_polling_open(p1, origin="http://localhost:3003")
+        assert res.status_code == 200
+        assert len(eio.sockets) == 1
+        _eio_polling_send(
+            p1,
+            bad_sid,
+            '40/golf,{"csrf_token":"wrong-token"}',
+            origin="http://localhost:3003",
+        )
+        assert len(active) == 0
+        assert len(eio.sockets) == 0
+
+        # Valid /golf connect succeeds and remains active even if client probes "/".
+        res, good_sid = _eio_polling_open(p1, origin="http://localhost:3003")
+        assert res.status_code == 200
+        _eio_polling_send(
+            p1,
+            good_sid,
+            f'40/golf,{json.dumps({"csrf_token": p1.golf_token})}',
+            origin="http://localhost:3003",
+        )
+        assert len(active) == 1
+        assert len(eio.sockets) == 1
+
+        _eio_polling_send(p1, good_sid, "40", origin="http://localhost:3003")
+        assert len(active) == 1
+        assert len(eio.sockets) == 1
+
+        # Lower cap below active /golf count: second EIO session connects while cap=2
+        # then fails /golf connect when cap=1 and must close its underlying EIO session.
+        res, over_sid = _eio_polling_open(p2, origin="http://localhost:3003")
+        assert res.status_code == 200
+        assert len(eio.sockets) == 2
+        app.config["MAX_SOCKET_CONNECTIONS"] = 1
+        _eio_polling_send(
+            p2,
+            over_sid,
+            f'40/golf,{json.dumps({"csrf_token": p2.golf_token})}',
+            origin="http://localhost:3003",
+        )
+        assert len(active) == 1
+        assert len(eio.sockets) == 1
+        assert over_sid not in eio.sockets
+        assert good_sid in eio.sockets
+    finally:
+        _close_all_eio(eio)
+        eio.shutdown()
+
+
+def test_raw_eio_handshakes_beyond_cap_return_503_and_bound_eio_sockets(app, clients):
+    app.config["MAX_SOCKET_CONNECTIONS"] = 2
+    eio = app.extensions["socketio"].server.eio
+    p1, p2, p3 = clients(1), clients(2), clients(3)
+
+    try:
+        r1, sid1 = _eio_polling_open(p1)
+        r2, sid2 = _eio_polling_open(p2)
+        assert r1.status_code == 200 and sid1 in eio.sockets
+        assert r2.status_code == 200 and sid2 in eio.sockets
+        assert len(eio.sockets) == 2
+
+        # Third raw Engine.IO handshake is rejected with HTTP 503 before creating a session.
+        r3, sid3 = _eio_polling_open(p3)
+        assert r3.status_code == 503
+        assert sid3 is None
+        assert r3.is_json
+        assert r3.get_json()["code"] == "CONNECTION_LIMIT"
+        assert len(eio.sockets) == 2
+
+        # Health/readiness HTTP routes remain unaffected.
+        assert app.test_client().get("/ready").status_code == 200
+
+        # Closing one Engine.IO session via client CLOSE packet immediately frees the slot.
+        _eio_polling_send(p1, sid1, "1")
+        assert len(eio.sockets) == 1
+
+        r4, sid4 = _eio_polling_open(p3)
+        assert r4.status_code == 200 and sid4 in eio.sockets
+        assert len(eio.sockets) == 2
+
+        # Concurrent burst of raw Engine.IO handshakes never exceeds MAX_SOCKET_CONNECTIONS.
+        _close_all_eio(eio)
+        assert len(eio.sockets) == 0
+        barrier = threading.Barrier(8)
+        statuses = []
+        status_lock = threading.Lock()
+
+        def attempt():
+            barrier.wait(timeout=2)
+            resp = app.test_client().get("/golf/socket.io/?EIO=4&transport=polling")
+            with status_lock:
+                statuses.append(resp.status_code)
+
+        workers = [threading.Thread(target=attempt) for _ in range(8)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=5)
+
+        assert statuses.count(200) == 2
+        assert statuses.count(503) == 6
+        assert len(eio.sockets) == 2
+    finally:
+        _close_all_eio(eio)
+        eio.shutdown()
+
+
+def test_live_websocket_rejects_default_namespace_bad_csrf_and_enforces_cap(app):
+    app.config["MAX_SOCKET_CONNECTIONS"] = 1
+    eio = app.extensions["socketio"].server.eio
+    active = app.extensions["active_socket_sids"]
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    ws_url = f"ws://127.0.0.1:{port}/golf/socket.io/?EIO=4&transport=websocket"
+
+    try:
+        # 1. Live WebSocket connecting to "/" receives CONNECT_ERROR and closes EIO session.
+        ws_default = simple_websocket.Client.connect(ws_url)
+        try:
+            open_pkt = ws_default.receive(timeout=2)
+            assert open_pkt.startswith("0")
+            ws_default.send("40")
+            reply = ws_default.receive(timeout=2)
+            assert reply.startswith("44")
+            with pytest.raises(simple_websocket.ConnectionClosed):
+                ws_default.receive(timeout=2)
+        finally:
+            if ws_default.connected:
+                ws_default.close()
+        assert _wait_for(lambda: len(eio.sockets) == 0)
+        assert len(active) == 0
+
+        # 2. Live WebSocket rejected on /golf (bad CSRF) closes EIO session immediately.
+        ws_bad = simple_websocket.Client.connect(ws_url)
+        try:
+            open_pkt = ws_bad.receive(timeout=2)
+            assert open_pkt.startswith("0")
+            ws_bad.send('40/golf,{"csrf_token":"wrong"}')
+            reply = ws_bad.receive(timeout=2)
+            assert reply.startswith("44/golf")
+            with pytest.raises(simple_websocket.ConnectionClosed):
+                ws_bad.receive(timeout=2)
+        finally:
+            if ws_bad.connected:
+                ws_bad.close()
+        assert _wait_for(lambda: len(eio.sockets) == 0)
+        assert len(active) == 0
+
+        # 3. Live WebSocket beyond MAX_SOCKET_CONNECTIONS=1 is rejected at handshake (HTTP 503).
+        ws_held = simple_websocket.Client.connect(ws_url)
+        try:
+            open_pkt = ws_held.receive(timeout=2)
+            assert open_pkt.startswith("0")
+            assert len(eio.sockets) == 1
+
+            with pytest.raises(simple_websocket.ConnectionError) as exc_info:
+                simple_websocket.Client.connect(ws_url)
+            assert exc_info.value.status_code == 503
+            assert len(eio.sockets) == 1
+        finally:
+            if ws_held.connected:
+                ws_held.close()
+        assert _wait_for(lambda: len(eio.sockets) == 0)
+    finally:
+        _close_all_eio(eio)
+        eio.shutdown()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
