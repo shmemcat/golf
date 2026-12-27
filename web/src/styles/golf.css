@@ -195,6 +195,7 @@ a:focus-visible,
 }
 .nav-home .golf-logo {
   color: var(--lightpink);
+  --nav-logo-flag: #ae7b78;
 }
 .nav-home .navhearts {
   line-height: 1;
@@ -215,6 +216,9 @@ a:focus-visible,
 }
 .nav-home:is(:hover, :focus-visible) :is(.golf-logo, .navhearts) {
   color: var(--tan);
+}
+.nav-home:is(:hover, :focus-visible) .golf-logo {
+  --nav-logo-flag: color-mix(in srgb, var(--tan) 80%, #3a1f22);
 }
 .nav-actions {
   display: flex;
