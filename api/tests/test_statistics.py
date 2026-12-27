@@ -158,3 +158,46 @@ def test_standalone_dev_mode_defaults_and_strict_default_safety(tmp_path, monkey
         assert remote.valid_origin() is True
     with probe.test_request_context(headers={"Origin": "http://localhost:3020"}):
         assert remote.valid_origin() is False
+
+
+def test_remote_accounts_accepts_secure_and_host_session_cookies(monkeypatch):
+    from flask import Flask
+    from golf_server.account_remote import RemoteAccounts
+
+    calls = []
+    remote = RemoteAccounts("http://127.0.0.1:5100", "golf-game", "service-token-" * 4)
+
+    def fake_call(path, data, browser=False):
+        calls.append(path)
+        return {
+            "version": 1,
+            "user": {
+                "id": 7,
+                "username": "Alice",
+                "profile_icon": "crown",
+                "email_verified": True,
+            },
+            "session": {"csrf_token": "tok"},
+            "valid_origin": True,
+            "valid_csrf": True,
+        }
+
+    monkeypatch.setattr(remote, "_call", fake_call)
+
+    probe = Flask(__name__)
+    probe.config["CARDS_COOKIE_SECURE"] = True
+
+    with probe.test_request_context(headers={"Cookie": "__Secure-cards_session=s1"}):
+        assert remote.cookie_user().username == "Alice"
+    with probe.test_request_context(headers={"Cookie": "__Host-cards_session=s2"}):
+        assert remote.cookie_user().username == "Alice"
+    with probe.test_request_context(headers={"Cookie": "cards_session=s3"}):
+        assert remote.cookie_user() is None
+    assert len(calls) == 2
+
+    probe.config["CARDS_COOKIE_NAME"] = "cards_session_3000"
+    with probe.test_request_context(headers={"Cookie": "__Secure-cards_session=s1"}):
+        assert remote.cookie_user() is None
+    with probe.test_request_context(headers={"Cookie": "cards_session_3000=s4"}):
+        assert remote.cookie_user().username == "Alice"
+    assert len(calls) == 3
