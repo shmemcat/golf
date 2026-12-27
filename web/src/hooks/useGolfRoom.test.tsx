@@ -462,3 +462,30 @@ it.each(["ok", "lost_response_not_seated", "lost_response_unavailable"] as const
     expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/lobbies/join")).toHaveLength(0);
   },
 );
+
+it.each([
+  { status: 429, body: "<!doctype html><title>429 Too Many Requests</title>", expectedError: "Too many requests. Please wait a moment and try again." },
+  { status: 413, body: "<!doctype html><title>413 Too Large</title>", expectedError: "That request couldn’t be completed. Please try again." },
+  { status: 502, body: "<html>502 Bad Gateway</html>", expectedError: "Golf is temporarily unavailable. Please retry." },
+])("does not blindly retry POST /actions on non-JSON HTTP $status errors", async ({ status, body, expectedError }) => {
+  const initial = roomFixture();
+  transport.reply = { ok: true, state: initial };
+  let actionPosts = 0;
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/account/session") return response({ user: null, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: null, csrf_token: "golf" });
+    if (path === "/api/golf/rooms/ABC234/actions" && init?.method === "POST") {
+      actionPosts += 1;
+      return new Response(body, { status, headers: { "Content-Type": "text/html" } });
+    }
+    return response({ state: initial });
+  }));
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await waitFor(() => expect(room.connected).toBe(true));
+
+  let ok = true;
+  await act(async () => { ok = await room.command("draw", { source: "deck" }); });
+  expect(ok).toBe(false);
+  expect(actionPosts).toBe(1);
+  expect(room.error).toBe(expectedError);
+});

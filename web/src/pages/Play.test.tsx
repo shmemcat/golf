@@ -209,3 +209,21 @@ it("keeps multiple saves when creating another game", async () => {
   expect(await screen.findByTestId("destination")).toHaveTextContent("new=1");
   expect(leave).not.toHaveBeenCalled();
 });
+
+it("does not retry conceding when the server returns HTML 429 rate-limit error", async () => {
+  rooms = [solo()];
+  leave.mockResolvedValue(
+    new Response("<!doctype html><title>429 Too Many Requests</title>", {
+      status: 429,
+      headers: { "Content-Type": "text/html" },
+    })
+  );
+  render(page());
+  const card = within(await screen.findByRole("article"));
+  await userEvent.click(card.getByRole("button", { name: "Concede" }));
+  await userEvent.click(card.getByRole("button", { name: "Concede" }));
+  expect(
+    await card.findByRole("alert")
+  ).toHaveTextContent("Too many requests. Please wait a moment and try again.");
+  expect(leave).toHaveBeenCalledTimes(1);
+});

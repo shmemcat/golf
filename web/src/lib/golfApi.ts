@@ -25,20 +25,53 @@ export type AccountStatistics = Record<"all_time" | GolfMode, Statistics>;
 export type Leader = { rank: number; username: string; profile_icon: string } & ({ games_won: number } | { achievement_count: number });
 export interface Rankings { monthly: Leader[]; all_time: Leader[] }
 export class GolfError extends Error {
-  constructor(message: string, public code = "UNAVAILABLE") { super(message); }
+  constructor(
+    message: string,
+    public code = "UNAVAILABLE",
+    public status?: number,
+  ) {
+    super(message);
+  }
 }
 export async function golfGet<T>(path: string, signal?: AbortSignal): Promise<T> {
   return golfRequest<T>(path, { signal });
 }
+function defaultHttpError(status: number): { message: string; code: string } {
+  if (status === 429) {
+    return {
+      message: "Too many requests. Please wait a moment and try again.",
+      code: "RATE_LIMITED",
+    };
+  }
+  if (status >= 400 && status < 500) {
+    return {
+      message: "That request couldn’t be completed. Please try again.",
+      code: "REQUEST_FAILED",
+    };
+  }
+  return {
+    message: "Golf is temporarily unavailable. Please retry.",
+    code: "SERVER_ERROR",
+  };
+}
 async function golfRequest<T>(path: string, init: RequestInit): Promise<T> {
   try {
     const response = await fetch(`/api/golf${path}`, { credentials: "include", cache: "no-store", ...init });
-    const data = await response.json();
-    if (!response.ok) throw new GolfError(data.error || "Golf is temporarily unavailable. Please retry.", data.code);
+    const data = await response.json().catch(() => null);
+    const body = data && typeof data === "object" ? (data as { error?: unknown; code?: unknown }) : null;
+    if (!response.ok) {
+      const fallback = defaultHttpError(response.status);
+      const message = typeof body?.error === "string" && body.error ? body.error : fallback.message;
+      const code = typeof body?.code === "string" && body.code ? body.code : fallback.code;
+      throw new GolfError(message, code, response.status);
+    }
+    if (!body) {
+      throw new GolfError("Golf returned an unexpected response. Please try again.", "SERVER_ERROR", response.status);
+    }
     return data as T;
   } catch (error) {
-    if (error instanceof GolfError || (error instanceof Error && error.name === "AbortError")) throw error;
-    throw new GolfError("Couldn’t reach Golf. Check your connection and try again.");
+    if (error instanceof GolfError || (typeof error === "object" && error !== null && "name" in error && error.name === "AbortError")) throw error;
+    throw new GolfError("Couldn’t reach Golf. Check your connection and try again.", "UNAVAILABLE");
   }
 }
 export const golfSession = () => golfGet<{ csrf_token: string; user: { id: string; name: string } | null }>("/session");

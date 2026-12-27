@@ -3,6 +3,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -10,7 +11,7 @@ from flask import Flask, jsonify, request, session
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from flask_socketio import SocketIO
+from flask_socketio import ConnectionRefusedError, SocketIO
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -67,6 +68,7 @@ def create_app(config=None, *, accounts=None):
         CARDS_SERVICE_ID="golf-game", CARDS_SERVICE_TOKEN=os.environ.get("CARDS_SERVICE_TOKEN", ""),
         GAME_ACCOUNT_TOKENS=json.loads(os.environ.get("CARDS_GAME_ACCOUNT_TOKENS", "{}")),
         TRUSTED_PROXY_HOPS=int(os.environ.get("TRUSTED_PROXY_HOPS", "0")),
+        MAX_SOCKET_CONNECTIONS=int(os.environ.get("GOLF_MAX_SOCKET_CONNECTIONS", "96")),
         CORS_ORIGINS=os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://localhost:3003,http://127.0.0.1:3003"),
         GOLF_TIMINGS=TIMINGS.copy(), START_GOLF_WORKER=True, MAX_CONTENT_LENGTH=16384,
         GOLF_STANDALONE_DEV=standalone_dev, AUTO_CREATE_SCHEMA=standalone_dev,
@@ -83,6 +85,9 @@ def create_app(config=None, *, accounts=None):
     hops = app.config["TRUSTED_PROXY_HOPS"]
     if type(hops) is not int or not 0 <= hops <= 3:
         raise ValueError("TRUSTED_PROXY_HOPS must be between 0 and 3")
+    max_sockets = app.config["MAX_SOCKET_CONNECTIONS"]
+    if type(max_sockets) is not int or max_sockets < 1:
+        raise ValueError("MAX_SOCKET_CONNECTIONS must be a positive integer")
     if hops:
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops)
     origins = app.config["CORS_ORIGINS"]
@@ -116,7 +121,10 @@ def create_app(config=None, *, accounts=None):
     app.extensions["golf_runtime"] = runtime
     app.extensions["cleanup_storage"] = runtime.cleanup_storage
     app.extensions["socketio"] = socketio
+    socket_lock = threading.Lock()
+    active_sids = set()
     socket_limits = defaultdict(deque)
+    app.extensions["active_socket_sids"] = active_sids
 
     def body():
         value = request.get_json(silent=True)
@@ -180,6 +188,10 @@ def create_app(config=None, *, accounts=None):
     @app.errorhandler(AccountsUnavailable)
     def unavailable(error):
         return jsonify(error="Accounts are temporarily unavailable. Please retry.", code="ACCOUNTS_UNAVAILABLE"), 503
+
+    @app.errorhandler(429)
+    def rate_limited(_error):
+        return jsonify(error="Too many requests. Please wait a moment and try again.", code="RATE_LIMITED"), 429
 
     @app.after_request
     def private_response(response):
@@ -323,22 +335,35 @@ def create_app(config=None, *, accounts=None):
         return actor()
 
     def socket_guard():
-        queue = socket_limits[request.sid]
-        now = time.monotonic()
-        while queue and queue[0] < now - 10:
-            queue.popleft()
-        if len(queue) >= 100:
-            raise Rejected("Please slow down and try again.", "RATE_LIMITED")
-        queue.append(now)
+        with socket_lock:
+            queue = socket_limits[request.sid]
+            now = time.monotonic()
+            while queue and queue[0] < now - 10:
+                queue.popleft()
+            if len(queue) >= 100:
+                raise Rejected("Please slow down and try again.", "RATE_LIMITED")
+            queue.append(now)
 
     @socketio.on("connect", namespace=NAMESPACE)
     def connect(auth):
+        sid = request.sid
+        limit = app.config["MAX_SOCKET_CONNECTIONS"]
+        with socket_lock:
+            if sid not in active_sids and len(active_sids) >= limit:
+                raise ConnectionRefusedError("Too many active connections. Please retry shortly.")
+            active_sids.add(sid)
         try:
             guard(auth.get("csrf_token") if isinstance(auth, dict) else "")
             socket_actor()
             return True
         except (Rejected, AccountsUnavailable):
+            with socket_lock:
+                active_sids.discard(sid)
             return False
+        except Exception:
+            with socket_lock:
+                active_sids.discard(sid)
+            raise
 
     @socketio.on("golf:subscribe", namespace=NAMESPACE)
     def subscribe(value):
@@ -368,7 +393,9 @@ def create_app(config=None, *, accounts=None):
 
     @socketio.on("disconnect", namespace=NAMESPACE)
     def disconnect():
-        socket_limits.pop(request.sid, None)
+        with socket_lock:
+            active_sids.discard(request.sid)
+            socket_limits.pop(request.sid, None)
         runtime.disconnect(request.sid)
 
     if app.config["START_GOLF_WORKER"]:

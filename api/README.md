@@ -45,7 +45,9 @@ Golf's acknowledgement whenever that peer is configured. Credentials for the
 two directions are different; browser clients receive neither one.
 
 Initialize only Golf's tables with `python -m golf_server migrate`, then run
-`gunicorn --workers 1 --threads 20 --bind 0.0.0.0:5003 golf_server.wsgi:app`.
+`gunicorn --workers 1 --threads 128 --bind 0.0.0.0:5003 golf_server.wsgi:app`.
+`GOLF_MAX_SOCKET_CONNECTIONS` caps active Socket.IO connections (default `96`) so
+at least 32 worker threads remain available for HTTP API requests and healthchecks.
 Use **one worker and one replica**: this initial service has one room clock and
 an in-process mutation gate. Multiple workers require a distributed coordinator
 and are not supported. Persist the database across restarts. The included
