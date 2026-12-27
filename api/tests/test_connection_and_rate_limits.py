@@ -356,6 +356,54 @@ def test_rejected_golf_connect_closes_eio_session_without_dropping_valid_session
         eio.shutdown()
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "40\x1e40/golf,",
+        "40/other,\x1e40/golf,",
+        '40/golf,{"csrf_token":"x"}\x1e40/golf,',
+        "1\x1e40/golf,",
+    ],
+)
+def test_batched_polling_post_after_closing_packet_does_not_error_or_leak_sids(app, clients, payload):
+    sio = app.extensions["socketio"].server
+    eio = sio.eio
+    manager = sio.manager
+    active = app.extensions["active_socket_sids"]
+    person = clients(1)
+
+    orig_handle_connect = sio._handle_connect
+    handler_errors = []
+
+    def tracking_handle_connect(eio_sid, namespace, data):
+        try:
+            return orig_handle_connect(eio_sid, namespace, data)
+        except BaseException as exc:
+            handler_errors.append(exc)
+            raise
+
+    sio._handle_connect = tracking_handle_connect
+    try:
+        res, eio_sid = _eio_polling_open(person, origin="http://localhost:3003")
+        assert res.status_code == 200
+        assert eio_sid in eio.sockets
+        assert eio_sid in sio.environ
+
+        post_res = _eio_polling_send(person, eio_sid, payload, origin="http://localhost:3003")
+        assert post_res.status_code == 200
+        assert handler_errors == []
+        assert eio_sid not in eio.sockets
+        assert eio_sid not in sio.environ
+        assert manager.sid_from_eio_sid(eio_sid, "/golf") is None
+        assert len(active) == 0
+        golf_rooms = manager.rooms.get("/golf", {})
+        assert all(not members for members in golf_rooms.values())
+    finally:
+        sio._handle_connect = orig_handle_connect
+        _close_all_eio(eio)
+        eio.shutdown()
+
+
 def test_raw_eio_handshakes_beyond_cap_return_503_and_bound_eio_sockets(app, clients):
     app.config["MAX_SOCKET_CONNECTIONS"] = 2
     eio = app.extensions["socketio"].server.eio

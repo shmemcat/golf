@@ -210,6 +210,8 @@ def create_app(config=None, *, accounts=None):
     orig_sio_handle_connect = socketio.server._handle_connect
 
     def guarded_sio_handle_connect(eio_sid, namespace, data):
+        if eio_sid not in socketio.server.environ:
+            return
         target_ns = namespace or "/"
         orig_sio_handle_connect(eio_sid, namespace, data)
         manager = socketio.server.manager
