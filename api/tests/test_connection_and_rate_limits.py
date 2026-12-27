@@ -611,3 +611,158 @@ def test_malformed_websocket_upgrade_returns_400_and_never_leaks_eio_sessions(ap
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def _raw_http_get_with_headers(port, path, headers):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", path, headers=headers)
+        resp = conn.getresponse()
+        body = resp.read()
+        return resp.status, dict(resp.getheaders()), body
+    finally:
+        conn.close()
+
+
+def test_existing_sid_malformed_and_duplicate_websocket_upgrades_return_400(app):
+    app.config["MAX_SOCKET_CONNECTIONS"] = 4
+    sio = app.extensions["socketio"].server
+    eio = sio.eio
+    active = app.extensions["active_socket_sids"]
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        # Obtain a valid session cookie and CSRF token for end-to-end Socket.IO upgrade verification.
+        sess_status, sess_headers, sess_body = _raw_http_get_with_headers(port, "/api/golf/session", {})
+        assert sess_status == 200
+        csrf_token = json.loads(sess_body.decode("utf-8"))["csrf_token"]
+        cookie_header = sess_headers.get("Set-Cookie", "").split(";", 1)[0]
+        assert cookie_header
+
+        # Open an Engine.IO polling session.
+        poll_status, poll_body = _raw_http_get(
+            port,
+            "/golf/socket.io/?EIO=4&transport=polling",
+            {"Origin": "http://localhost:3003", "Cookie": cookie_header},
+        )
+        assert poll_status == 200
+        assert poll_body.startswith(b"0")
+        poll_sid = json.loads(poll_body[1:].decode("utf-8"))["sid"]
+        assert poll_sid in eio.sockets
+        assert not eio.sockets[poll_sid].upgraded
+
+        ws_sid_path = f"/golf/socket.io/?EIO=4&transport=websocket&sid={poll_sid}"
+        poll_sid_path = f"/golf/socket.io/?EIO=4&transport=polling&sid={poll_sid}"
+
+        # Trigger C: transport=websocket on existing sid without Connection: Upgrade returns 400 immediately
+        # (never falls through to polling/200) and leaves the healthy polling session intact.
+        for headers in (
+            {"Upgrade": "websocket"},
+            {"Upgrade": "websocket", "Connection": "keep-alive"},
+            {},
+        ):
+            status, resp_headers, _body = _raw_http_get_with_headers(port, ws_sid_path, headers)
+            assert status == 400
+            assert resp_headers.get("Cache-Control") == "no-store"
+            assert resp_headers.get("X-Content-Type-Options") == "nosniff"
+            assert poll_sid in eio.sockets
+            assert not eio.sockets[poll_sid].closed
+            assert not eio.sockets[poll_sid].upgraded
+
+        # Trigger A: malformed WebSocket upgrade headers on existing polling sid (both transport=websocket
+        # and transport=polling) return 400 (never 500) and preserve the existing polling session.
+        malformed_upgrade_headers = (
+            {"Upgrade": "websocket", "Connection": "Upgrade"},
+            {"Upgrade": "websocket", "Connection": "keep-alive, Upgrade", "Sec-WebSocket-Version": "13"},
+            {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="},
+            {
+                "Upgrade": "websocket",
+                "Connection": "Upgrade",
+                "Sec-WebSocket-Version": "99",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            },
+        )
+        for path in (ws_sid_path, poll_sid_path):
+            for headers in malformed_upgrade_headers:
+                status, resp_headers, _body = _raw_http_get_with_headers(port, path, headers)
+                assert status == 400
+                assert resp_headers.get("Cache-Control") == "no-store"
+                assert resp_headers.get("X-Content-Type-Options") == "nosniff"
+                assert poll_sid in eio.sockets
+                assert not eio.sockets[poll_sid].closed
+                assert not eio.sockets[poll_sid].upgraded
+
+        # Normal polling-to-WebSocket upgrade on that same sid still succeeds cleanly.
+        upgrade_url = f"ws://127.0.0.1:{port}{ws_sid_path}"
+        ws_upgraded = simple_websocket.Client.connect(
+            upgrade_url,
+            headers={"Origin": "http://localhost:3003", "Cookie": cookie_header},
+        )
+        try:
+            ws_upgraded.send("2probe")
+            assert ws_upgraded.receive(timeout=2) == "3probe"
+            ws_upgraded.send("5")
+            assert _wait_for(lambda: poll_sid in eio.sockets and eio.sockets[poll_sid].upgraded)
+
+            # Confirm Socket.IO /golf authentication succeeds over the upgraded WebSocket.
+            ws_upgraded.send(f'40/golf,{json.dumps({"csrf_token": csrf_token})}')
+            reply = ws_upgraded.receive(timeout=2)
+            if reply == "6":
+                reply = ws_upgraded.receive(timeout=2)
+            assert reply.startswith("40/golf,")
+            assert _wait_for(lambda: len(active) == 1)
+
+            # Trigger B (upgraded polling sid): duplicate WebSocket upgrade on an already-upgraded sid
+            # returns 400 (never 500) and does not disrupt the active WebSocket session.
+            valid_upgrade_headers = {
+                "Upgrade": "websocket",
+                "Connection": "Upgrade",
+                "Sec-WebSocket-Version": "13",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            }
+            for dup_path in (ws_sid_path, poll_sid_path):
+                status, resp_headers, _body = _raw_http_get_with_headers(port, dup_path, valid_upgrade_headers)
+                assert status == 400
+                assert resp_headers.get("Cache-Control") == "no-store"
+                assert resp_headers.get("X-Content-Type-Options") == "nosniff"
+
+            with pytest.raises(simple_websocket.ConnectionError) as exc_info:
+                simple_websocket.Client.connect(upgrade_url)
+            assert exc_info.value.status_code == 400
+            assert poll_sid in eio.sockets
+            assert eio.sockets[poll_sid].upgraded
+            assert len(active) == 1
+
+            # Trigger B (direct WebSocket sid): duplicate upgrade on a direct WebSocket sid also returns 400.
+            direct_ws_url = f"ws://127.0.0.1:{port}/golf/socket.io/?EIO=4&transport=websocket"
+            ws_direct = simple_websocket.Client.connect(direct_ws_url)
+            try:
+                open_pkt = ws_direct.receive(timeout=2)
+                assert open_pkt.startswith("0")
+                direct_sid = json.loads(open_pkt[1:])["sid"]
+                assert _wait_for(lambda: direct_sid in eio.sockets and eio.sockets[direct_sid].upgraded)
+
+                direct_dup_path = f"/golf/socket.io/?EIO=4&transport=websocket&sid={direct_sid}"
+                status, _resp_headers, _body = _raw_http_get_with_headers(
+                    port, direct_dup_path, valid_upgrade_headers
+                )
+                assert status == 400
+                assert direct_sid in eio.sockets
+                assert eio.sockets[direct_sid].upgraded
+            finally:
+                if ws_direct.connected:
+                    ws_direct.close()
+        finally:
+            if ws_upgraded.connected:
+                ws_upgraded.close()
+        assert _wait_for(lambda: len(eio.sockets) == 0)
+        assert _wait_for(lambda: len(active) == 0)
+    finally:
+        _close_all_eio(eio)
+        eio.shutdown()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
