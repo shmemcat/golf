@@ -11,7 +11,7 @@
     min-height: 0;
     overflow: clip;
     margin: 0;
-    padding: 6px 18px max(10px, env(safe-area-inset-bottom));
+    padding: 20px 20px max(clamp(22px, calc(22px + (100dvh - 667px) * 0.08), 38px), env(safe-area-inset-bottom));
     border-radius: 0;
   }
   .golf-game-shell .site-nav { flex: 0 0 44px; gap: 12px; }
@@ -20,10 +20,10 @@
   .golf-game-shell .nav-user { max-width: 145px; }
   .golf-game-shell .nav-user span { font-size: 15px; }
   .golf-game {
-    --mobile-card-width: clamp(60px, 17.6cqw, 72px);
-    --player-card-width: clamp(48px, 16cqw, 62px);
-    --opponent-card-width: clamp(34px, 11.2cqw, 44px);
-    --pile-card-width: var(--mobile-card-width);
+    --pile-card-width: clamp(44px, min(19.5cqw, calc((100dvh - 416px) / 5.8)), 78px);
+    --mobile-card-width: clamp(48px, min(22.2cqw, calc((100dvh - 406px) / 5.35)), 88px);
+    --player-card-width: clamp(44px, min(calc(18.5cqw - 6px), calc((100dvh - 410px) / 6.0)), 66px);
+    --opponent-card-width: clamp(32px, min(calc((100cqw - 54px) / 6), calc((100dvh - 415px) / 8.1)), 54px);
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -35,16 +35,21 @@
     position: relative;
     z-index: 40;
     background: var(--contentbox);
-    padding: 6px 0 12px;
+    padding: 10px 0 14px;
   }
   .golf-info-pill { font-size: 12px; padding: 4px 8px; }
   .golf-match-status { gap: 8px; }
   .golf-final-turns { font-size: 10px; padding-left: 2px; }
-  .golf-piles { gap: 20px; padding: 0; }
-  .golf-pile { gap: 6px; font-size: 11px; letter-spacing: .4px; }
+  .golf-piles { gap: 24px; padding: 0; }
+  .golf-pile { gap: 16px; font-size: 11px; letter-spacing: .4px; }
   .golf-match-info > summary { width: 44px; height: 44px; }
   .golf-match-panel { width: min(250px, calc(100vw - 80px)); }
-  .golf-mobile-status { flex: 0 0 auto; height: 62px; padding: 10px 0 4px; box-sizing: border-box; }
+  .golf-mobile-status {
+    flex: 0 0 auto;
+    height: clamp(50px, calc(50px + (100dvh - 667px) * 0.055), 66px);
+    padding: clamp(6px, 1.2dvh, 12px) 0 4px;
+    box-sizing: border-box;
+  }
   .golf-mobile-hint { margin: 0; text-align: center; font-size: 13px; line-height: 1.5; letter-spacing: .1px; color: var(--header); }
   .golf-turn-preview { display: flex; justify-content: center; align-items: center; gap: 10px; min-height: 24px; font-size: 11px; letter-spacing: .1px; }
   .golf-turn-preview > span { opacity: .75; }
@@ -54,23 +59,26 @@
   .golf-seat-score { font-size: 12px; }
   .golf-seat-score > span { font-size: 10px; }
   .golf-table-scroll {
-    --golf-arrow-top: 98px;
+    --golf-arrow-top: calc(56px + var(--player-card-width) * 1.4 - 46px);
     --golf-arrow-height: 92px;
     flex: 0 0 auto;
     position: relative;
     overflow: visible;
     padding: 0;
-    margin: 0;
+    margin: auto 0;
   }
   .golf-table { --tableau-gap: 8px; --tableau-row-gap: 10px; margin: 0; }
   .golf-seat:not(.golf-seat-human) { --tableau-gap: 6px; }
   .golf-seat[data-position^="bottom"] .golf-seat-marker { order: 0; }
   .golf-seat { gap: 8px; }
-  .golf-seat .golf-drawn-dock { --card-width: inherit; gap: 6px; }
+  .golf-seat .golf-drawn-dock { --card-width: inherit; gap: 10px; }
   .golf-seat .golf-drawn-dock > span { display: block; font-size: 10px; }
 
   /* The six cards and player name stay centered, even while the draw is empty.
      The right-hand draw fits inside the available width without shifting them. */
+  [data-mobile-layout="overview"] .golf-table-scroll {
+    padding-bottom: clamp(10px, calc(10px + (100dvh - 667px) * 0.145), 50px);
+  }
   [data-mobile-layout="overview"] .golf-table {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -150,12 +158,6 @@
   .golf-follow-check { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--infopillborder); border-radius: 7px; color: transparent; }
   .golf-auto-follow[aria-pressed="true"] .golf-follow-check { background: var(--infopillbg); border-color: var(--link); color: var(--link); }
   .golf-auto-follow:hover { background: var(--infopillbg); }
-  @media (max-height: 710px) {
-    .golf-game { --mobile-card-width: clamp(50px, calc((100dvh - 450px) / 4.2), 64px); }
-    .golf-game-shell { padding-top: 2px; }
-    .golf-mobile-status { height: 56px; padding-top: 6px; }
-    [data-mobile-layout="overview"] .golf-game { --player-card-width: 54px; --opponent-card-width: 36px; }
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   :where(:root:not([data-motion-override="true"])) [data-mobile-layout="cycle"] .golf-table .golf-seat { transition: none; }
