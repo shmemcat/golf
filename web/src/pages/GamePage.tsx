@@ -18,6 +18,7 @@ import { PageLayout } from "@/components/ui/PageLayout";
 import { ActiveGameModal } from "@/components/ActiveGameModal";
 import { Card } from "@/components/Card";
 import { ProfileIcon } from "@/components/ProfileIcon";
+import { SpectatorsBox } from "@/components/SpectatorsBox";
 import { FlipCard } from "@/components/game/FlipCard";
 import { CardFlight } from "@/components/game/CardFlight";
 import { FadingIndicator } from "@/components/game/FadingIndicator";
@@ -35,7 +36,7 @@ import { BOT_NAMES, SEAT_LAYOUTS } from "@/game/seats";
 import { readStorage } from "@/lib/storage";
 import { clearLocalGame, readLocalGame } from "@/lib/localGame";
 import { selectionStyle, type SelectionStyle } from "@/game/selectionStyles";
-import type { Participant } from "@/lib/golfApi";
+import type { Participant, SpectatorSummary } from "@/lib/golfApi";
 import { ServerBotGame } from "./OnlineGame";
 import "@/styles/game-board.css";
 import "@/styles/card-selection.css";
@@ -45,10 +46,10 @@ const describeCard = (card: GolfCard) => `${card.rank} of ${{ S: "spades", H: "h
 const location = (index: number) => `${index < 3 ? "top" : "bottom"} row, column ${index % 3 + 1}`;
 const BOARD_REVIEW_MS = 4000;
 const SCORE_POP_BEAT_MS = 250;
-export function GolfTableView({ count, selection, table, resultNotice, participants, rematchWaiting = false, onLeave, leaveError = "", connectionNotice, multiplayer = false, spectating = false, isHost = true, disconnected = false, pending = false }: {
+export function GolfTableView({ count, selection, table, resultNotice, participants, spectators, rematchWaiting = false, onLeave, leaveError = "", connectionNotice, multiplayer = false, spectating = false, isHost = true, disconnected = false, pending = false }: {
   count: number; selection: SelectionStyle; table: ReturnType<typeof useGolfTable>; resultNotice?: ReactNode;
   multiplayer?: boolean; spectating?: boolean; isHost?: boolean; disconnected?: boolean; pending?: boolean;
-  participants?: Participant[]; rematchWaiting?: boolean; onLeave?: () => void; leaveError?: string; connectionNotice?: ReactNode;
+  participants?: Participant[]; spectators?: SpectatorSummary; rematchWaiting?: boolean; onLeave?: () => void; leaveError?: string; connectionNotice?: ReactNode;
 }) {
   const { game, stage, motion } = table;
   const { user } = useAuth();
@@ -60,6 +61,11 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
   const summary = useRef<HTMLDialogElement>(null);
   const resultsToggle = useRef<HTMLButtonElement>(null);
   const matchInfo = useRef<HTMLDetailsElement>(null);
+  const [spectatorsOpen, setSpectatorsOpen] = useState(false);
+  const handleSpectatorsOpenChange = useCallback((next: boolean) => {
+    setSpectatorsOpen(next);
+    if (next && matchInfo.current?.open) matchInfo.current.open = false;
+  }, []);
   const [conceding, setConceding] = useState(false);
   const [concedeError, setConcedeError] = useState("");
   const canConcede = !spectating && !multiplayer && game.phase !== "game-over";
@@ -112,6 +118,9 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
   const navigation = useTableauNavigation(count,
     stage === "playing" ? game.turn : stage === "announcing" ? game.starter : 0);
   const { mobile, cycled, viewedSeat, following } = navigation;
+  useEffect(() => {
+    if (mobile) setSpectatorsOpen(false);
+  }, [mobile]);
   useLayoutEffect(() => {
     if (mobile) return;
     const table = board.current?.querySelector<HTMLElement>(".golf-table");
@@ -278,32 +287,47 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
               <span>Discard</span>
             </div>
           </div>
-          <details className="golf-match-info" ref={matchInfo}>
-            <summary aria-label="Game information and scorecard"><FontAwesomeIcon icon={faListUl} /></summary>
-            <div className="golf-match-panel">
-              <div className="golf-match-heading">
-                <h2>Scorecard</h2>
-                <button type="button" className="golf-popup-close" aria-label="Close scorecard" onClick={() => {
-                  if (!matchInfo.current) return;
-                  matchInfo.current.open = false;
-                  matchInfo.current.querySelector("summary")?.focus();
-                }}>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
-                </button>
+          <div className="golf-header-actions">
+            {multiplayer && !mobile && (
+              <SpectatorsBox
+                spectators={spectators}
+                open={spectatorsOpen}
+                onOpenChange={handleSpectatorsOpenChange}
+              />
+            )}
+            <details
+              className="golf-match-info"
+              ref={matchInfo}
+              onToggle={event => {
+                if (event.currentTarget.open) setSpectatorsOpen(false);
+              }}
+            >
+              <summary aria-label="Game information and scorecard"><FontAwesomeIcon icon={faListUl} /></summary>
+              <div className="golf-match-panel">
+                <div className="golf-match-heading">
+                  <h2>Scorecard</h2>
+                  <button type="button" className="golf-popup-close" aria-label="Close scorecard" onClick={() => {
+                    if (!matchInfo.current) return;
+                    matchInfo.current.open = false;
+                    matchInfo.current.querySelector("summary")?.focus();
+                  }}>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+                  </button>
+                </div>
+                <ol>{game.players.map((player, seat) => <li key={seat}><span>{name(seat)}</span><strong>{player.score}</strong></li>)}</ol>
+                <hr />
+                <Button name={spectating ? "Stop Watching" : canConcede ? "Concede" : "Leave table"} size="compact" className="golf-leave-table" onClick={() => {
+                  if (!canConcede) { leave(); return; }
+                  if (matchInfo.current) {
+                    matchInfo.current.open = false;
+                    matchInfo.current.querySelector("summary")?.focus();
+                  }
+                  setConcedeError("");
+                  setConceding(true);
+                }} />
               </div>
-              <ol>{game.players.map((player, seat) => <li key={seat}><span>{name(seat)}</span><strong>{player.score}</strong></li>)}</ol>
-              <hr />
-              <Button name={spectating ? "Stop Watching" : canConcede ? "Concede" : "Leave table"} size="compact" className="golf-leave-table" onClick={() => {
-                if (!canConcede) { leave(); return; }
-                if (matchInfo.current) {
-                  matchInfo.current.open = false;
-                  matchInfo.current.querySelector("summary")?.focus();
-                }
-                setConcedeError("");
-                setConceding(true);
-              }} />
-            </div>
-          </details>
+            </details>
+          </div>
         </header>
         {mobile && <div className="golf-mobile-status">
           <p className="golf-mobile-hint" role="status" aria-label="Turn" aria-live="polite" aria-atomic="true">{hint}</p>

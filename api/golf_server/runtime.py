@@ -35,6 +35,7 @@ class GolfRuntime:
         self.lock = threading.RLock()
         self.connections = {}  # sid -> (room code, actor key)
         self.spectators = {}  # read-only subscriptions, excluded from player presence
+        self.spectator_profiles = {}  # sid -> {"name": str, "icon": str} | None
         self.worker = None
         self.recovered = False
         self.started_at = time.time()
@@ -148,6 +149,32 @@ class GolfRuntime:
                 context += [data["host"]]
         return hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
 
+    def spectators_view(self, data, viewer_actor):
+        if (data.get("mode") != "multiplayer" or not data.get("game")
+                or data.get("closed") or data.get("_storage_pruned")):
+            return {"users": [], "guestCount": 0}
+        code = data["code"]
+        seated = {p["actor"] for p in data["seats"]}
+        seen_users = {}
+        guest_keys = set()
+        for sid, (room_code, actor_key) in self.spectators.items():
+            if room_code != code or actor_key in seated:
+                continue
+            profile = self.spectator_profiles.get(sid)
+            if actor_key.startswith("account:") and profile:
+                seen_users[actor_key] = {
+                    "name": profile["name"],
+                    "icon": profile["icon"],
+                    "you": actor_key == viewer_actor,
+                }
+            else:
+                guest_keys.add(actor_key)
+        users = sorted(
+            seen_users.values(),
+            key=lambda item: (not item["you"], item["name"].casefold(), item["name"]),
+        )
+        return {"users": users, "guestCount": len(guest_keys)}
+
     def view(self, data, actor):
         mine = self.viewer_seat(data, actor)
         self.record_completed_holes(data)
@@ -190,6 +217,7 @@ class GolfRuntime:
                 "stage": "playing" if reviewing else data.get("stage", "lobby"), "game": game, "motion": motion,
                 "holeRecords": hole_records,
                 "ready": data.get("ready", []), "rematchReady": data.get("rematchReady", []),
+                "spectators": self.spectators_view(data, actor),
                 "idleWarning": False}
 
     def publish(self, data):
@@ -201,8 +229,28 @@ class GolfRuntime:
             except Rejected:
                 self.connections.pop(sid, None)
                 self.spectators.pop(sid, None)
+                self.spectator_profiles.pop(sid, None)
                 reason = self.removed_reason(data, actor)
                 self.socketio.emit("golf:removed", {"code": code, "reason": reason}, to=sid, namespace=NAMESPACE)
+
+    def publish_spectators(self, code, data=None):
+        if data is None:
+            row = db.session.get(Room, code)
+            if not row:
+                return
+            data = row.data
+        if (data.get("mode") != "multiplayer" or not data.get("game")
+                or data.get("closed") or data.get("_storage_pruned")):
+            return
+        for sid, (room_code, actor_key) in [*self.connections.items(), *self.spectators.items()]:
+            if room_code != code:
+                continue
+            self.socketio.emit(
+                "golf:spectators",
+                {"code": code, "spectators": self.spectators_view(data, actor_key)},
+                to=sid,
+                namespace=NAMESPACE,
+            )
 
     def active_rooms(self, actor):
         with self.lock:
@@ -370,15 +418,25 @@ class GolfRuntime:
             if membership[1] == old_key:
                 self.lobby_departures.pop(membership, None)
         removed_sids = []
-        for store in (self.connections, self.spectators):
-            for sid, (code, key) in list(store.items()):
-                if key == old_key:
-                    store.pop(sid, None)
-                    removed_sids.append((sid, code))
+        affected_spectated_codes = set()
+        for sid, (code, key) in list(self.connections.items()):
+            if key == old_key:
+                self.connections.pop(sid, None)
+                removed_sids.append((sid, code))
+        for sid, (code, key) in list(self.spectators.items()):
+            if key == old_key:
+                self.spectators.pop(sid, None)
+                self.spectator_profiles.pop(sid, None)
+                removed_sids.append((sid, code))
+                affected_spectated_codes.add(code)
         for sid, code in removed_sids:
             self.socketio.emit("golf:removed", {"code": code, "reason": "account_deleted"}, to=sid, namespace=NAMESPACE)
+        updated_codes = set()
         for data in updates:
+            updated_codes.add(data["code"])
             self.publish(data)
+        for code in affected_spectated_codes - updated_codes:
+            self.publish_spectators(code)
 
     def create(self, actor, count, mode, request_id, name=None):
         if type(count) is not int or not 2 <= count <= 6 or mode not in ("bot", "multiplayer"):
@@ -476,10 +534,24 @@ class GolfRuntime:
             row = self.get(code)
             mine = self.viewer_seat(row.data, actor["key"])
             if mine is None:
-                self.disconnect(sid)
+                previous_spec = self.spectators.pop(sid, None)
+                self.spectator_profiles.pop(sid, None)
+                if sid in self.connections:
+                    self.disconnect(sid)
                 self.spectators[sid] = (row.code, actor["key"])
-                return self.view(copy.deepcopy(row.data), actor["key"])
-            self.spectators.pop(sid, None)
+                user = actor["user"]
+                self.spectator_profiles[sid] = (
+                    {"name": user.username, "icon": user.profile_icon or "user"} if user else None
+                )
+                if previous_spec and previous_spec[0] != row.code:
+                    self.publish_spectators(previous_spec[0])
+                data = copy.deepcopy(row.data)
+                self.publish_spectators(row.code, data)
+                return self.view(data, actor["key"])
+            previous_spec = self.spectators.pop(sid, None)
+            self.spectator_profiles.pop(sid, None)
+            if previous_spec:
+                self.publish_spectators(previous_spec[0])
             if sid in self.connections and self.connections[sid][0] != row.code:
                 self.disconnect(sid)
             was_connected = any(c == row.code and k == actor["key"] for c, k in self.connections.values())
@@ -497,7 +569,10 @@ class GolfRuntime:
 
     def disconnect(self, sid):
         with self.lock:
-            self.spectators.pop(sid, None)
+            previous_spec = self.spectators.pop(sid, None)
+            self.spectator_profiles.pop(sid, None)
+            if previous_spec:
+                self.publish_spectators(previous_spec[0])
             previous = self.connections.pop(sid, None)
             if previous:
                 code, actor_key = previous

@@ -42,6 +42,7 @@
   .golf-final-turns { font-size: 10px; padding-left: 2px; }
   .golf-piles { gap: 24px; padding: 0; }
   .golf-pile { gap: 16px; font-size: 11px; letter-spacing: .4px; }
+  .golf-spectators { display: none; }
   .golf-match-info > summary { width: 44px; height: 44px; }
   .golf-match-panel { width: min(250px, calc(100vw - 80px)); }
   .golf-mobile-status {

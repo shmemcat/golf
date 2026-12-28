@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io } from "socket.io-client";
-import { GolfError, golfGet, golfPost, golfSession, newRequestId, roomPath, type RoomState } from "@/lib/golfApi";
+import { GolfError, golfGet, golfPost, golfSession, newRequestId, roomPath, type RoomState, type SpectatorSummary } from "@/lib/golfApi";
 import { useAuth } from "@/context/AuthContext";
 import { resumeOnWake } from "@/lib/socketResume";
 
@@ -90,6 +90,12 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
       }
     };
     socket.on("golf:state", (next: RoomState) => { if (alive && !removed) accept(next); });
+    socket.on("golf:spectators", (event: { code?: string; spectators?: SpectatorSummary } = {}) => {
+      if (!alive || removed || event.code !== code || !event.spectators || !latest.current) return;
+      const next = { ...latest.current, spectators: event.spectators };
+      latest.current = next;
+      setState(next);
+    });
     socket.on("golf:removed", (event: { reason?: string | null } = {}) => { if (alive && !removed) noLongerSeated(event.reason || "removed"); });
     const subscribe = () => {
       if (!alive || removed) return;

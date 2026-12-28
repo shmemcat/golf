@@ -691,3 +691,73 @@ it("leaves a waiting lobby cleanly without flashing or rejoining when golf:remov
   await screen.findByRole("heading", { name: "PLAY" });
   expect(fetcher.mock.calls.filter(([path]) => path === "/api/golf/lobbies/join")).toHaveLength(0);
 });
+
+it("shows live desktop spectator updates on multiplayer tables and stays mutually exclusive with the scorecard", async () => {
+  const room = { ...roomFixture(3, 0), spectators: { users: [], guestCount: 0 } };
+  transport.reply = room;
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path === "/api/account/session") return response({ user: account, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: account, csrf_token: "golf" });
+    return response({ state: room });
+  }));
+  const view = render(<MemoryRouter initialEntries={["/game/multiplayer/ABC234"]}><Providers><App /></Providers></MemoryRouter>);
+  await screen.findByRole("main", { name: "3-player Golf table" });
+  expect(view.container.querySelector(".golf-spectators")).not.toBeInTheDocument();
+
+  // Live golf:spectators event adds a single signed-in spectator -> button shows numeric count (1).
+  act(() => transport.handlers["golf:spectators"]({
+    code: room.code,
+    spectators: { users: [{ name: "Milo", icon: "cat", you: false }], guestCount: 0 },
+  }));
+  const specToggle = screen.getByRole("button", { name: "1 spectator watching" });
+  expect(specToggle).toHaveTextContent("1");
+
+  // Live update adds a guest -> button switches to total count (2).
+  act(() => transport.handlers["golf:spectators"]({
+    code: room.code,
+    spectators: { users: [{ name: "Milo", icon: "cat", you: false }], guestCount: 1 },
+  }));
+  expect(screen.getByRole("button", { name: "2 spectators watching" })).toHaveTextContent("2");
+
+  // Opening spectators closes scorecard, and opening scorecard closes spectators.
+  const details = view.container.querySelector("details.golf-match-info") as HTMLDetailsElement;
+  fireEvent.click(screen.getByLabelText("Game information and scorecard"));
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  expect(details.open).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "2 spectators watching" }));
+  expect(details.open).toBe(false);
+  const panel = screen.getByRole("region", { name: "Watching (2)" });
+  expect(panel).toHaveTextContent("Milo");
+  expect(panel).toHaveTextContent("1 guest");
+  expect(panel).not.toHaveTextContent(/signed out/i);
+
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  expect(screen.queryByRole("region", { name: "Watching (2)" })).not.toBeInTheDocument();
+
+  // Dropping back to 0 spectators removes the button completely.
+  act(() => transport.handlers["golf:spectators"]({
+    code: room.code,
+    spectators: { users: [], guestCount: 0 },
+  }));
+  expect(view.container.querySelector(".golf-spectators")).not.toBeInTheDocument();
+});
+
+it("never renders the spectators box in solo bot games", async () => {
+  const botRoom = {
+    ...roomFixture(2, 0),
+    mode: "bot" as const,
+    spectators: { users: [{ name: "Milo", icon: "cat" }], guestCount: 1 },
+  };
+  transport.reply = botRoom;
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path === "/api/account/session") return response({ user: account, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: account, csrf_token: "golf" });
+    return response({ state: botRoom });
+  }));
+  const view = render(<MemoryRouter initialEntries={["/game/single?players=2&room=ABC234"]}><Providers><App /></Providers></MemoryRouter>);
+  await screen.findByRole("main", { name: "2-player Golf table" });
+  expect(view.container.querySelector(".golf-spectators")).not.toBeInTheDocument();
+});

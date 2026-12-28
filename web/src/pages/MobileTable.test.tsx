@@ -132,3 +132,22 @@ it("keeps the scorecard focused on player scores and leaving the table", () => {
   expect(panel.querySelectorAll("a")).toHaveLength(0);
   expect(panel.querySelector("ol + hr + button")).toHaveTextContent("Concede");
 });
+
+it("does not render the spectators box on mobile multiplayer tables", () => {
+  const table = sample(3);
+  const result = render(
+    <MemoryRouter>
+      <Providers>
+        <GolfTableView
+          count={3}
+          selection="backing"
+          table={table}
+          multiplayer
+          spectators={{ users: [{ name: "Milo", icon: "cat", you: false }], guestCount: 1 }}
+        />
+      </Providers>
+    </MemoryRouter>,
+  );
+  expect(result.container.querySelector(".golf-spectators")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /spectator/i })).not.toBeInTheDocument();
+});

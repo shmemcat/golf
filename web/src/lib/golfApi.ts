@@ -3,6 +3,8 @@ import type { Stage, TableMotion } from "@/hooks/useGolfTable";
 
 export type GolfMode = "bot" | "multiplayer";
 export interface Participant { name: string; profileIcon: string; isBot: boolean; connected: boolean; cardBack?: string }
+export interface SpectatorUser { name: string; icon: string; you?: boolean }
+export interface SpectatorSummary { users: SpectatorUser[]; guestCount: number }
 export interface RoomState {
   code: string; mode: GolfMode; capacity: number; revision: number; mySeat: number | null; isHost: boolean; spectating?: boolean;
   actionTokens?: Record<string, string>;
@@ -11,6 +13,7 @@ export interface RoomState {
   holeRecords?: CompletedHole[];
   game: (Omit<Game, "deck" | "players" | "holeRecords"> & { deckCount: number; players: { score: number; cards: { faceUp: boolean; revealedAtEnd?: boolean; card: Pick<GolfCard, "id"> & Partial<GolfCard> }[] }[] }) | null;
   motion: TableMotion | null; ready: number[]; rematchReady: number[]; idleWarning?: boolean;
+  spectators?: SpectatorSummary;
 }
 export interface Statistics {
   games_started: number; games_played: number; games_completed: number; games_won: number; games_lost: number;
