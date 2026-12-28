@@ -7,6 +7,8 @@ type TooltipProps = {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   portal?: boolean;
+  sideOffset?: number;
+  contentClassName?: string;
 };
 
 const tooltipStyle: CSSProperties = {
@@ -21,8 +23,8 @@ const tooltipStyle: CSSProperties = {
   zIndex: 9999,
 };
 
-export function Tooltip({ content, children, open, onOpenChange, portal = true }: TooltipProps) {
-  const bubble = <TooltipPrimitive.Content side="top" sideOffset={6} collisionPadding={12} style={tooltipStyle}>
+export function Tooltip({ content, children, open, onOpenChange, portal = true, sideOffset = 6, contentClassName }: TooltipProps) {
+  const bubble = <TooltipPrimitive.Content side="top" sideOffset={sideOffset} collisionPadding={12} className={contentClassName} style={contentClassName ? { zIndex: 9999 } : tooltipStyle}>
     {content}
   </TooltipPrimitive.Content>;
   return (

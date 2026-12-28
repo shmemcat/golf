@@ -20,12 +20,19 @@
 .sparkle { position: absolute; width: 14px; height: 14px; top: -3px; left: -1px; pointer-events: none; animation: sparkle 4s .5s infinite both; }
 .badgeLabel { font-size: 10px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; line-height: 1.2; min-height: 22px; color: var(--text); }
 .badgeLabel[data-earned="true"] { color: var(--header); }
-.tooltipContent { display: flex; flex-direction: column; gap: 2px; }
-.tooltipTier { font-size: 10px; font-weight: 900; letter-spacing: 2px; text-transform: uppercase; }
-.tooltipName { font-size: 14px; font-weight: 700; }
-.tooltipDesc { font-size: 12px; opacity: .7; font-weight: 600; }
-.tooltipFlavor { font-size: 11px; opacity: .6; font-weight: 500; }
-.tooltipProgress { font-size: 11px; font-weight: 600; margin-top: 2px; }
+.tooltipCard { width: 228px; max-width: calc(100vw - 24px); padding: 12px 14px; border: 1px solid var(--infopillborder); border-radius: 10px; background: var(--inputbox); color: var(--text); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2); text-align: left; font-family: "appFont"; font-optical-sizing: auto; font-size: 12.5px; font-weight: 500; line-height: 1.45; letter-spacing: 0.3px; pointer-events: none; }
+:global(html[data-theme="dark"]) .tooltipCard { background: var(--mediumpink); border-color: var(--infopillborder); color: var(--text); }
+.tooltipContent { display: flex; flex-direction: column; gap: 4px; }
+.tooltipTier { font-family: "appFont"; font-size: 10px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase; color: var(--link); }
+.tooltipTier[data-tier="bronze"] { color: color-mix(in srgb, var(--achievement-bronze) 82%, var(--text)); }
+.tooltipTier[data-tier="silver"] { color: color-mix(in srgb, var(--achievement-silver) 72%, var(--text)); }
+.tooltipTier[data-tier="gold"] { color: color-mix(in srgb, var(--achievement-gold) 78%, var(--text)); }
+:global(html[data-theme="dark"]) .tooltipTier[data-tier="bronze"] { color: color-mix(in srgb, var(--achievement-bronze) 75%, #fff); }
+:global(html[data-theme="dark"]) .tooltipTier[data-tier="silver"] { color: var(--achievement-silver); }
+:global(html[data-theme="dark"]) .tooltipTier[data-tier="gold"] { color: var(--achievement-gold); }
+.tooltipName { font-family: "appFont"; font-size: 15px; font-weight: 700; letter-spacing: 0.4px; color: var(--header); }
+.tooltipDesc { font-family: "appFont"; font-size: 12.5px; font-weight: 500; letter-spacing: 0.3px; color: var(--text); }
+.tooltipProgress { font-family: "appFont"; font-size: 11.5px; font-weight: 600; letter-spacing: 0.3px; font-variant-numeric: tabular-nums; color: var(--link); margin-top: 2px; }
 @keyframes sparkle { 0%, 16%, 100% { transform: scale(0) rotate(0deg); } 8% { transform: scale(1) rotate(15deg); } }
 @media (max-width: 600px) {
   .summary { max-width: 360px; }

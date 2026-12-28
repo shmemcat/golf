@@ -15,14 +15,13 @@ export function AchievementBadge({ badge, open, onOpenChange }: {
   const desc = hidden ? "This is a secret achievement" : badge.desc;
   const tierLabel = !hidden && badge.tier ? badge.tier[0].toUpperCase() + badge.tier.slice(1) : "";
   return <div className={styles.achievement}>
-    <Tooltip open={open} onOpenChange={onOpenChange}
+    <Tooltip open={open} onOpenChange={onOpenChange} sideOffset={10} contentClassName={styles.tooltipCard}
       content={<div className={styles.tooltipContent}>
-        {tierLabel && <span className={styles.tooltipTier}>{tierLabel}</span>}
-        <span className={styles.tooltipName}>{name}</span>
+        {tierLabel && <span className={styles.tooltipTier} data-tier={badge.tier}>{tierLabel}</span>}
+        <strong className={styles.tooltipName}>{name}</strong>
         <span className={styles.tooltipDesc}>{desc}</span>
-        {!hidden && badge.flavorText && <span className={styles.tooltipFlavor}>{badge.flavorText}</span>}
-        {!hidden && badge.progress && <span className={styles.tooltipProgress}>{badge.progress}</span>}
-        {!hidden && badge.next && <span className={styles.tooltipProgress}>{badge.next}</span>}
+        {!hidden && badge.progress && <small className={styles.tooltipProgress}>{badge.progress}</small>}
+        {!hidden && badge.next && <small className={styles.tooltipProgress}>{badge.next}</small>}
       </div>}>
       <button type="button" className={styles.badge} data-earned={badge.earned} data-tier={hidden ? undefined : badge.tier}
         aria-label={hidden ? "Secret achievement: Locked" : `${name}: ${tierLabel ? `${tierLabel}, ` : ""}${badge.earned ? "Unlocked" : "Locked"}`}
