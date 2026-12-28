@@ -36,6 +36,7 @@ class GolfRuntime:
         self.connections = {}  # sid -> (room code, actor key)
         self.spectators = {}  # read-only subscriptions, excluded from player presence
         self.spectator_profiles = {}  # sid -> {"name": str, "icon": str} | None
+        self.spectator_versions = {}  # room code -> monotonic int for spectator updates
         self.worker = None
         self.recovered = False
         self.started_at = time.time()
@@ -149,6 +150,11 @@ class GolfRuntime:
                 context += [data["host"]]
         return hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
 
+    def bump_spectator_version(self, code):
+        version = self.spectator_versions.get(code, 0) + 1
+        self.spectator_versions[code] = version
+        return version
+
     def spectators_view(self, data, viewer_actor):
         if (data.get("mode") != "multiplayer" or not data.get("game")
                 or data.get("closed") or data.get("_storage_pruned")):
@@ -218,36 +224,52 @@ class GolfRuntime:
                 "holeRecords": hole_records,
                 "ready": data.get("ready", []), "rematchReady": data.get("rematchReady", []),
                 "spectators": self.spectators_view(data, actor),
+                "spectatorsVersion": self.spectator_versions.get(data["code"], 0),
                 "idleWarning": False}
 
     def publish(self, data):
-        for sid, (code, actor) in [*self.connections.items(), *self.spectators.items()]:
-            if code != data["code"]:
+        code = data["code"]
+        closing = bool(data.get("closed") or data.get("_storage_pruned"))
+        if closing and code in self.spectator_versions:
+            self.bump_spectator_version(code)
+        for sid, (room_code, actor) in [*self.connections.items(), *self.spectators.items()]:
+            if room_code != code:
                 continue
             try:
                 self.socketio.emit("golf:state", self.view(data, actor), to=sid, namespace=NAMESPACE)
             except Rejected:
                 self.connections.pop(sid, None)
-                self.spectators.pop(sid, None)
+                removed_spec = self.spectators.pop(sid, None)
                 self.spectator_profiles.pop(sid, None)
+                if removed_spec and not closing:
+                    self.bump_spectator_version(code)
                 reason = self.removed_reason(data, actor)
-                self.socketio.emit("golf:removed", {"code": code, "reason": reason}, to=sid, namespace=NAMESPACE)
+                self.socketio.emit("golf:removed", {"code": room_code, "reason": reason}, to=sid, namespace=NAMESPACE)
+        if closing:
+            self.spectator_versions.pop(code, None)
 
     def publish_spectators(self, code, data=None):
         if data is None:
             row = db.session.get(Room, code)
             if not row:
+                self.spectator_versions.pop(code, None)
                 return
             data = row.data
         if (data.get("mode") != "multiplayer" or not data.get("game")
                 or data.get("closed") or data.get("_storage_pruned")):
+            self.spectator_versions.pop(code, None)
             return
+        version = self.spectator_versions.get(code, 0)
         for sid, (room_code, actor_key) in [*self.connections.items(), *self.spectators.items()]:
             if room_code != code:
                 continue
             self.socketio.emit(
                 "golf:spectators",
-                {"code": code, "spectators": self.spectators_view(data, actor_key)},
+                {
+                    "code": code,
+                    "spectators": self.spectators_view(data, actor_key),
+                    "spectatorsVersion": version,
+                },
                 to=sid,
                 namespace=NAMESPACE,
             )
@@ -427,6 +449,7 @@ class GolfRuntime:
             if key == old_key:
                 self.spectators.pop(sid, None)
                 self.spectator_profiles.pop(sid, None)
+                self.bump_spectator_version(code)
                 removed_sids.append((sid, code))
                 affected_spectated_codes.add(code)
         for sid, code in removed_sids:
@@ -544,13 +567,17 @@ class GolfRuntime:
                     {"name": user.username, "icon": user.profile_icon or "user"} if user else None
                 )
                 if previous_spec and previous_spec[0] != row.code:
+                    self.bump_spectator_version(previous_spec[0])
                     self.publish_spectators(previous_spec[0])
                 data = copy.deepcopy(row.data)
+                if not data.get("closed") and not data.get("_storage_pruned"):
+                    self.bump_spectator_version(row.code)
                 self.publish_spectators(row.code, data)
                 return self.view(data, actor["key"])
             previous_spec = self.spectators.pop(sid, None)
             self.spectator_profiles.pop(sid, None)
             if previous_spec:
+                self.bump_spectator_version(previous_spec[0])
                 self.publish_spectators(previous_spec[0])
             if sid in self.connections and self.connections[sid][0] != row.code:
                 self.disconnect(sid)
@@ -572,6 +599,7 @@ class GolfRuntime:
             previous_spec = self.spectators.pop(sid, None)
             self.spectator_profiles.pop(sid, None)
             if previous_spec:
+                self.bump_spectator_version(previous_spec[0])
                 self.publish_spectators(previous_spec[0])
             previous = self.connections.pop(sid, None)
             if previous:

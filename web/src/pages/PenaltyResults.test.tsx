@@ -149,3 +149,28 @@ it("uses server-projected wentOut for penalty banners and Out flags after a mult
   view.rerender(<MemoryRouter><Providers><GolfTableView count={2} selection="backing" table={table} participants={departed.participants} multiplayer /></Providers></MemoryRouter>);
   expect(view.container.querySelector(".golf-going-out-flag")).not.toBeInTheDocument();
 });
+
+it("does not highlight Seat 0 as the current player in #golf-hole-results while spectating", async () => {
+  vi.useFakeTimers();
+  const game = finishedHole(1);
+  const noop = () => {};
+  const table: ReturnType<typeof useGolfTable> = {
+    game, stage: "playing", motion: null, pickerSeat: 0,
+    canReveal: () => false, canDraw: false, canReplace: false,
+    reveal: noop, draw: noop, replace: noop, toss: noop, advance: noop, restart: noop,
+  };
+  const participants = names.map(playerName => ({ name: playerName, isBot: false, profileIcon: "user", connected: true }));
+  let view!: ReturnType<typeof render>;
+  try {
+    await act(async () => {
+      view = render(<MemoryRouter><Providers><GolfTableView count={3} selection="backing" table={table} participants={participants} multiplayer spectating /></Providers></MemoryRouter>);
+    });
+    act(() => { vi.advanceTimersByTime(10000); });
+    const dialog = screen.getByRole("dialog", { name: "Hole 1 complete" });
+    expect(dialog.querySelectorAll('[data-current="true"]')).toHaveLength(0);
+    expect(dialog.querySelectorAll('[data-current="false"]')).toHaveLength(3);
+  } finally {
+    view?.unmount();
+    vi.useRealTimers();
+  }
+});

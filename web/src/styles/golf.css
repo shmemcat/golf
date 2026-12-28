@@ -185,7 +185,7 @@ a:focus-visible,
   min-height: 28px;
   gap: 12px;
   position: relative;
-  z-index: 50;
+  z-index: 70;
 }
 .nav-home {
   display: flex;

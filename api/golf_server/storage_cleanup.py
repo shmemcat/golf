@@ -123,6 +123,7 @@ def cleanup_closed_games(runtime, now=None, *, room_limit=200, event_limit=10000
                 protected_ids.add(game["id"])
                 continue
         row.data = compact(copy.deepcopy(data))
+        runtime.spectator_versions.pop(row.code, None)
         retired += 1
     # Old matches may have been replaced by a rematch, or removed by a previous
     # release. Their diagnostic events are also eligible, but live games are not.

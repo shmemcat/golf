@@ -4,6 +4,8 @@ import uuid
 from golf_server.account_contracts import AccountIdentity
 from golf_server.extensions import db
 from golf_server.models import Room
+from golf_server.statistics import save_results
+from golf_server.storage_cleanup import RETENTION_SECONDS, cleanup_closed_games
 from test_golf import create, action, post, state, tick
 
 
@@ -90,12 +92,14 @@ def test_spectator_presence_broadcasts_profiles_you_flag_guests_and_dedupes_tabs
 
     s_host, host_reply = connect_socket(app, host, code)
     assert host_reply["ok"] and host_reply["state"]["spectators"] == {"users": [], "guestCount": 0}
+    assert host_reply["state"]["spectatorsVersion"] == 0
     s_host.get_received("/golf")
 
     s_spec3_a = s_spec3_b = s_spec4 = s_guest1_a = s_guest1_b = s_guest2 = None
     try:
         s_spec3_a, reply3 = connect_socket(app, spec3, code)
         assert reply3["ok"]
+        assert reply3["state"]["spectatorsVersion"] == 1
         assert reply3["state"]["spectators"] == {
             "users": [{"name": "Zara", "icon": "cat", "you": True}],
             "guestCount": 0,
@@ -106,6 +110,7 @@ def test_spectator_presence_broadcasts_profiles_you_flag_guests_and_dedupes_tabs
         assert spec_updates == [{
             "code": code,
             "spectators": {"users": [{"name": "Zara", "icon": "cat", "you": False}], "guestCount": 0},
+            "spectatorsVersion": 1,
         }]
 
         # Opening a second tab for the same signed-in spectator does not duplicate them.
@@ -176,7 +181,12 @@ def test_spectator_presence_broadcasts_profiles_you_flag_guests_and_dedupes_tabs
         s_guest1_b.disconnect(namespace="/golf")
         s_guest2.disconnect(namespace="/golf")
         cleared = [e["args"][0] for e in s_host.get_received("/golf") if e["name"] == "golf:spectators"][-1]
-        assert cleared == {"code": code, "spectators": {"users": [], "guestCount": 0}}
+        assert cleared == {
+            "code": code,
+            "spectators": {"users": [], "guestCount": 0},
+            "spectatorsVersion": 12,
+        }
+        assert state(host, code)["spectatorsVersion"] == 12
 
         # Room.data is never mutated by spectator presence.
         with app.app_context():
@@ -216,11 +226,85 @@ def test_deleting_live_spectator_account_broadcasts_spectators_update(app, clien
             {"code": code, "reason": "account_deleted"}
         ]
         host_updates = [e["args"][0] for e in s_host.get_received("/golf") if e["name"] == "golf:spectators"]
-        assert host_updates == [{"code": code, "spectators": {"users": [], "guestCount": 0}}]
+        assert host_updates == [{
+            "code": code,
+            "spectators": {"users": [], "guestCount": 0},
+            "spectatorsVersion": 2,
+        }]
         runtime = app.extensions["golf_runtime"]
         assert runtime.spectators == {}
         assert runtime.spectator_profiles == {}
     finally:
         for sock in (s_host, s_spec):
             if sock.is_connected("/golf"):
+                sock.disconnect(namespace="/golf")
+
+
+def test_spectators_version_is_monotonic_per_room_and_cleans_up_on_close_and_prune(app, clients):
+    host1, friend1, host2, friend2, spec = clients(1), clients(2), clients(3), clients(4), clients(5)
+    code1 = create(host1, mode="multiplayer")["code"]
+    assert post(friend1, "/lobbies/join", {"code": code1}).status_code == 200
+    assert action(host1, code1, "start").status_code == 200
+    code2 = create(host2, mode="multiplayer")["code"]
+    assert post(friend2, "/lobbies/join", {"code": code2}).status_code == 200
+    assert action(host2, code2, "start").status_code == 200
+    tick(app)
+
+    assert state(host1, code1)["spectatorsVersion"] == 0
+    assert state(host2, code2)["spectatorsVersion"] == 0
+
+    s_host1, _ = connect_socket(app, host1, code1)
+    s_host2, _ = connect_socket(app, host2, code2)
+    s_spec = None
+    try:
+        s_host1.get_received("/golf")
+        s_host2.get_received("/golf")
+
+        # Subscribing to room 1 increments room 1 only.
+        s_spec, reply1 = connect_socket(app, spec, code1)
+        assert reply1["ok"] and reply1["state"]["spectatorsVersion"] == 1
+        assert state(host1, code1)["spectatorsVersion"] == 1
+        assert state(host2, code2)["spectatorsVersion"] == 0
+
+        # Switching the same socket to room 2 increments both room 1 (remove) and room 2 (add).
+        reply2 = s_spec.emit("golf:subscribe", {"code": code2}, namespace="/golf", callback=True)
+        assert reply2["ok"] and reply2["state"]["spectatorsVersion"] == 1
+        room1_updates = [e["args"][0] for e in s_host1.get_received("/golf") if e["name"] == "golf:spectators"]
+        assert [u["spectatorsVersion"] for u in room1_updates] == [1, 2]
+        assert room1_updates[-1]["spectators"] == {"users": [], "guestCount": 0}
+        room2_updates = [e["args"][0] for e in s_host2.get_received("/golf") if e["name"] == "golf:spectators"]
+        assert [u["spectatorsVersion"] for u in room2_updates] == [1]
+
+        # Closing room 2 publishes a strictly newer spectatorsVersion and clears runtime.spectator_versions[code2].
+        assert action(friend2, code2, "leave").status_code == 200
+        host2_states = [e["args"][0] for e in s_host2.get_received("/golf") if e["name"] == "golf:state"]
+        assert host2_states[-1]["closed"] is True
+        assert host2_states[-1]["spectators"] == {"users": [], "guestCount": 0}
+        assert host2_states[-1]["spectatorsVersion"] == 2
+        runtime = app.extensions["golf_runtime"]
+        assert code2 not in runtime.spectator_versions
+
+        # Disconnecting the spectator from closed room 2 must not leak code2 back into spectator_versions.
+        s_spec.disconnect(namespace="/golf")
+        assert code2 not in runtime.spectator_versions
+
+        # Pruning room 1 removes its spectator_versions entry too.
+        s_host1.disconnect(namespace="/golf")
+        s_host2.disconnect(namespace="/golf")
+        with app.app_context():
+            assert code1 in runtime.spectator_versions
+            row = db.session.get(Room, code1)
+            data = copy.deepcopy(row.data)
+            data["game"]["phase"] = "game-over"
+            data["_finished_game"] = data["game"]["id"]
+            data["_finished_at"] = 1.0
+            save_results(data, terminal=True)
+            row.data = data
+            db.session.commit()
+            result = cleanup_closed_games(runtime, now=1.0 + RETENTION_SECONDS + 10)
+            assert result["rooms_compacted"] >= 1
+            assert code1 not in runtime.spectator_versions
+    finally:
+        for sock in (s_host1, s_host2, s_spec):
+            if sock is not None and sock.is_connected("/golf"):
                 sock.disconnect(namespace="/golf")

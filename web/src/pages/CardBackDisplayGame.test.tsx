@@ -12,7 +12,7 @@ import { GolfTableView } from "./GamePage";
 
 function Table({ state, local = false }: { state: RoomState; local?: boolean }) {
   const { table, participants } = useServerGolfTable(state, async () => true, false);
-  return <GolfTableView count={3} selection="border" table={table} participants={local ? undefined : participants} multiplayer={!local && state.mode === "multiplayer"} />;
+  return <GolfTableView count={3} selection="border" table={table} participants={local ? undefined : participants} multiplayer={!local && state.mode === "multiplayer"} spectating={Boolean(state.spectating)} />;
 }
 
 function tableState() {
@@ -99,4 +99,26 @@ it("rolls back a failed display save without changing the selected card back and
   await userEvent.click(radio);
   await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   expect(radio).toBeChecked();
+});
+
+it.each(["uniform", "players"] as const)("shows Seat 0’s real card back to spectators in players mode and keeps uniform mode uniform (%s)", async mode => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ user: { id: "spec", name: "Spectator", card_backs: { golf: "ginkgo" }, card_back_display: { golf: mode } }, csrf_token: "test" }))));
+  const state: RoomState = {
+    ...tableState(),
+    mySeat: null,
+    spectating: true,
+    isHost: false,
+    actionTokens: {},
+    motion: { kind: "discard", seat: 0, from: "card-0-0", to: "discard", index: 0, source: "deck", flip: true, card: { id: "outgoing", rank: "2", suit: "S" } },
+  };
+  state.seats[0].cardBack = "compass";
+  state.seats[1].cardBack = "north-star";
+  state.seats[2].cardBack = "fern-sprig";
+  const view = (value: RoomState) => <MemoryRouter><Providers><Table state={value} /></Providers></MemoryRouter>;
+  const page = render(view({ ...state, motion: null }));
+  const expected = mode === "uniform" ? ["ginkgo", "ginkgo", "ginkgo"] : ["compass", "north-star", "fern-sprig"];
+  await waitFor(() => expect(boardBacks()).toEqual(expected.map(back => Array(6).fill(back))));
+  expect(document.querySelector('[data-anchor="deck"] .card-back')).toHaveAttribute("data-card-back", "ginkgo");
+  page.rerender(view(state));
+  await waitFor(() => expect(document.querySelector(".golf-card-flight .card-back")).toHaveAttribute("data-card-back", mode === "players" ? "compass" : "ginkgo"));
 });

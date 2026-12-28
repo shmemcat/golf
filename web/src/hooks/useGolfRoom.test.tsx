@@ -489,3 +489,129 @@ it.each([
   expect(actionPosts).toBe(1);
   expect(room.error).toBe(expectedError);
 });
+
+it("never regresses spectators to a lower spectatorsVersion across HTTP actions, STALE_STATE recovery, or delayed socket events", async () => {
+  const initial: RoomState = {
+    ...roomFixture(),
+    revision: 4,
+    spectators: { users: [], guestCount: 0 },
+    spectatorsVersion: 0,
+  };
+  transport.reply = { ok: true, state: initial };
+  let resolveAction!: (value: Response) => void;
+  let staleGetState: RoomState = {
+    ...initial,
+    revision: 6,
+    spectators: { users: [], guestCount: 0 },
+    spectatorsVersion: 0,
+  };
+  let postCount = 0;
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/account/session") return response({ user: null, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: null, csrf_token: "golf" });
+    if (path === "/api/golf/rooms/ABC234/actions" && init?.method === "POST") {
+      postCount += 1;
+      if (postCount === 1) {
+        return await new Promise<Response>(resolve => { resolveAction = resolve; });
+      }
+      return response({ error: "The table changed.", code: "STALE_STATE" }, 409);
+    }
+    return response({ state: postCount >= 2 ? staleGetState : initial });
+  }));
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await waitFor(() => expect(room.connected).toBe(true));
+  const socket = transport.sockets.at(-1);
+
+  // Start POST /actions; server emits golf:state rev 5 (v0), then a spectator joins -> golf:spectators (v1).
+  let cmdPromise!: Promise<boolean>;
+  act(() => { cmdPromise = room.command("draw", { source: "deck" }); });
+  await waitFor(() => expect(resolveAction).toBeTypeOf("function"));
+  const rev5StaleSpecs: RoomState = {
+    ...initial,
+    revision: 5,
+    spectators: { users: [], guestCount: 0 },
+    spectatorsVersion: 0,
+  };
+  const liveSpecs = { users: [{ name: "Milo", icon: "cat", you: false }], guestCount: 0 };
+  act(() => {
+    socket.handlers["golf:state"](rev5StaleSpecs);
+    socket.handlers["golf:spectators"]({ code: "ABC234", spectators: liveSpecs, spectatorsVersion: 1 });
+  });
+  expect(room.state?.spectators).toEqual(liveSpecs);
+  expect(room.state?.spectatorsVersion).toBe(1);
+
+  // In-flight HTTP response with rev 5 and older spectatorsVersion 0 must not wipe liveSpecs.
+  await act(async () => {
+    resolveAction(response({ state: rev5StaleSpecs }));
+    await cmdPromise;
+  });
+  expect(room.state?.revision).toBe(5);
+  expect(room.state?.spectators).toEqual(liveSpecs);
+  expect(room.state?.spectatorsVersion).toBe(1);
+
+  // STALE_STATE GET returning newer board rev 6 with older spectatorsVersion 0 advances board without regressing spectators.
+  await act(async () => {
+    expect(await room.command("draw", { source: "deck" })).toBe(false);
+  });
+  expect(room.state?.revision).toBe(6);
+  expect(room.state?.spectators).toEqual(liveSpecs);
+  expect(room.state?.spectatorsVersion).toBe(1);
+
+  // Newer golf:state updates spectatorsVersion to 2, then a delayed golf:spectators (v1) is ignored.
+  const newerSpecs = { users: [{ name: "Milo", icon: "cat", you: false }], guestCount: 1 };
+  act(() => {
+    socket.handlers["golf:state"]({ ...staleGetState, revision: 7, spectators: newerSpecs, spectatorsVersion: 2 });
+  });
+  expect(room.state?.spectators).toEqual(newerSpecs);
+  expect(room.state?.spectatorsVersion).toBe(2);
+
+  act(() => {
+    socket.handlers["golf:spectators"]({ code: "ABC234", spectators: liveSpecs, spectatorsVersion: 1 });
+  });
+  expect(room.state?.spectators).toEqual(newerSpecs);
+  expect(room.state?.spectatorsVersion).toBe(2);
+});
+
+it("resets spectatorsVersion cleanly when switching to a different room code", async () => {
+  const roomA: RoomState = {
+    ...roomFixture(),
+    code: "ROOMAA",
+    revision: 4,
+    spectators: { users: [{ name: "Milo", icon: "cat", you: false }], guestCount: 0 },
+    spectatorsVersion: 5,
+  };
+  const roomB: RoomState = {
+    ...roomFixture(),
+    code: "ROOMBB",
+    revision: 1,
+    spectators: { users: [], guestCount: 0 },
+    spectatorsVersion: 0,
+  };
+  transport.reply = { ok: true, state: roomA };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path === "/api/account/session") return response({ user: null, csrf_token: "shared" });
+    if (path === "/api/golf/rooms/ROOMBB") return response({ state: roomB });
+    return response({ state: roomA });
+  }));
+  function SwitchProbe({ code }: { code: string }) {
+    room = useGolfRoom(code);
+    return null;
+  }
+  const view = render(<AuthProvider><SwitchProbe code="ROOMAA" /></AuthProvider>);
+  await waitFor(() => expect(room.connected).toBe(true));
+  expect(room.state?.spectatorsVersion).toBe(5);
+
+  transport.reply = { ok: true, state: roomB };
+  view.rerender(<AuthProvider><SwitchProbe code="ROOMBB" /></AuthProvider>);
+  await waitFor(() => expect(room.state?.code).toBe("ROOMBB"));
+  expect(room.state?.spectators).toEqual({ users: [], guestCount: 0 });
+  expect(room.state?.spectatorsVersion).toBe(0);
+
+  const socketB = transport.sockets.at(-1);
+  const specB = { users: [{ name: "Zara", icon: "dog", you: false }], guestCount: 0 };
+  act(() => {
+    socketB.handlers["golf:spectators"]({ code: "ROOMBB", spectators: specB, spectatorsVersion: 1 });
+  });
+  expect(room.state?.spectators).toEqual(specB);
+  expect(room.state?.spectatorsVersion).toBe(1);
+});

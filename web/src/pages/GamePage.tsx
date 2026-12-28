@@ -81,7 +81,7 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
   const name = (seat: number) => participants?.[seat]?.name || (seat === 0 ? user?.name || "You" : BOT_NAMES[seat - 1]);
   const isBot = (seat: number) => participants ? participants[seat].isBot : seat !== 0;
   const icon = (seat: number) => participants?.[seat]?.profileIcon || (seat === 0 ? user?.profile_icon : undefined);
-  const cardBackFor = (seat: number) => !multiplayer || seat === 0 ? undefined : participants?.[seat]?.cardBack ?? "argyle";
+  const cardBackFor = (seat: number) => !multiplayer || (!spectating && seat === 0) ? undefined : participants?.[seat]?.cardBack ?? "argyle";
   const roundComplete = game.phase === "round-over";
   const complete = roundComplete || game.phase === "game-over";
   const completedHole = complete ? `${game.id}:${game.hole}` : null;
@@ -434,7 +434,7 @@ export function GolfTableView({ count, selection, table, resultNotice, participa
           <PenaltyBanner game={game} name={name} />
           <div className="golf-round-scores">
             <div className="golf-score-head"><span>Player</span><span>This hole</span><span>Total</span></div>
-            {standings.map(({ seat, score }) => <div key={seat} data-current={seat === 0}><span>{name(seat)}</span><span>{holeScores[seat] >= 0 ? `+${holeScores[seat]}` : holeScores[seat]}</span><strong>{score}</strong></div>)}
+            {standings.map(({ seat, score }) => <div key={seat} data-current={!spectating && seat === 0}><span>{name(seat)}</span><span>{holeScores[seat] >= 0 ? `+${holeScores[seat]}` : holeScores[seat]}</span><strong>{score}</strong></div>)}
           </div>
           {spectating ? <p role="status">Watching · Waiting for the next hole…</p> : <Button name="Next Hole" disabled={pending || disconnected} onClick={table.advance} />}
           {connectionNotice}

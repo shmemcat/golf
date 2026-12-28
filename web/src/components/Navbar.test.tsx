@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -88,4 +90,19 @@ it("keeps music controls working without showing an unlock when saving fails", a
   expect(screen.queryByText("Locked in")).not.toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "Secret achievement: Locked" })).toHaveLength(17);
   expect(fetcher.mock.calls.filter(([url]) => url.endsWith("/stats"))).toHaveLength(1);
+});
+
+it("stacks .site-nav above .golf-header-actions and .golf-spectators-panel so the volume popover is never occluded", () => {
+  const golfCss = readFileSync(resolve(process.cwd(), "src/styles/golf.css"), "utf8");
+  const gameBoardCss = readFileSync(resolve(process.cwd(), "src/styles/game-board.css"), "utf8");
+  const zIndexOf = (css: string, selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = css.match(new RegExp(`${escaped}\\s*\\{[^}]*z-index:\\s*(\\d+)`));
+    return match ? Number(match[1]) : NaN;
+  };
+  const navZ = zIndexOf(golfCss, ".site-nav");
+  const headerActionsZ = zIndexOf(gameBoardCss, ".golf-header-actions");
+  const spectatorsPanelZ = zIndexOf(gameBoardCss, ".golf-spectators-panel");
+  expect(navZ).toBeGreaterThan(headerActionsZ);
+  expect(navZ).toBeGreaterThan(spectatorsPanelZ);
 });

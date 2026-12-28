@@ -8,6 +8,11 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
   const { user, loading } = useAuth();
   const [state, setState] = useState<RoomState | null>(() => initialState?.code === code ? initialState : null);
   const latest = useRef(state);
+  const spectatorVersion = useRef(
+    initialState?.code === code && typeof initialState.spectatorsVersion === "number"
+      ? initialState.spectatorsVersion
+      : -1,
+  );
   const accountId = useRef(user?.id);
   const [error, setError] = useState("");
   const [needsJoin, setNeedsJoin] = useState(false);
@@ -20,15 +25,27 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt(n => n + 1), []);
   const accept = useCallback((next: RoomState) => {
-    if (next.code !== code || (latest.current && next.revision < latest.current.revision)) return;
-    latest.current = next;
-    setState(next);
+    const current = latest.current?.code === code ? latest.current : null;
+    if (next.code !== code || (current && next.revision < current.revision)) return;
+    const incomingVersion = typeof next.spectatorsVersion === "number" ? next.spectatorsVersion : undefined;
+    const currentVersion = current ? spectatorVersion.current : -1;
+    let accepted = next;
+    if (!next.closed && current && current.spectators && currentVersion >= 0 && incomingVersion !== undefined && incomingVersion < currentVersion) {
+      accepted = { ...next, spectators: current.spectators, spectatorsVersion: currentVersion };
+    } else if (incomingVersion !== undefined) {
+      spectatorVersion.current = next.closed ? -1 : incomingVersion;
+    } else if (!current) {
+      spectatorVersion.current = -1;
+    }
+    latest.current = accepted;
+    setState(accepted);
   }, [code]);
   useEffect(() => {
     if (loading) return;
     let alive = true;
     if (latest.current?.code !== code || accountId.current !== user?.id) {
       latest.current = null;
+      spectatorVersion.current = -1;
       setState(null);
     }
     accountId.current = user?.id;
@@ -78,6 +95,7 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
       setConnected(false);
       if (latest.current && !latest.current.game && reason === "disconnected") {
         latest.current = null;
+        spectatorVersion.current = -1;
         setState(null);
         setNeedsJoin(!autoJoin);
         setError(message);
@@ -90,9 +108,16 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
       }
     };
     socket.on("golf:state", (next: RoomState) => { if (alive && !removed) accept(next); });
-    socket.on("golf:spectators", (event: { code?: string; spectators?: SpectatorSummary } = {}) => {
-      if (!alive || removed || event.code !== code || !event.spectators || !latest.current) return;
-      const next = { ...latest.current, spectators: event.spectators };
+    socket.on("golf:spectators", (event: { code?: string; spectators?: SpectatorSummary; spectatorsVersion?: number } = {}) => {
+      if (!alive || removed || event.code !== code || !event.spectators || !latest.current || latest.current.code !== code) return;
+      const incomingVersion = typeof event.spectatorsVersion === "number" ? event.spectatorsVersion : undefined;
+      if (incomingVersion !== undefined && spectatorVersion.current >= 0 && incomingVersion < spectatorVersion.current) return;
+      if (incomingVersion !== undefined) spectatorVersion.current = incomingVersion;
+      const next: RoomState = {
+        ...latest.current,
+        spectators: event.spectators,
+        ...(incomingVersion !== undefined ? { spectatorsVersion: incomingVersion } : {}),
+      };
       latest.current = next;
       setState(next);
     });
