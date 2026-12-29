@@ -615,3 +615,128 @@ it("resets spectatorsVersion cleanly when switching to a different room code", a
   expect(room.state?.spectators).toEqual(specB);
   expect(room.state?.spectatorsVersion).toBe(1);
 });
+
+it("adopts restarted server spectators with a newer spectatorsEpoch and rejects stale pre-restart responses", async () => {
+  const epoch1 = 1_700_000_000_000_000;
+  const epoch2 = 1_700_000_005_000_000;
+  const epoch3 = 1_700_000_010_000_000;
+  const preRestartSpecs = { users: [{ name: "Milo", icon: "cat", you: false }], guestCount: 1 };
+  const initial: RoomState = {
+    ...roomFixture(),
+    revision: 4,
+    spectators: preRestartSpecs,
+    spectatorsEpoch: epoch1,
+    spectatorsVersion: 5,
+  };
+  transport.reply = { ok: true, state: initial };
+  let resolveStaleAction!: (value: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/account/session") return response({ user: null, csrf_token: "shared" });
+    if (path === "/api/golf/session") return response({ user: null, csrf_token: "golf" });
+    if (path === "/api/golf/rooms/ABC234/actions" && init?.method === "POST") {
+      return await new Promise<Response>(resolve => { resolveStaleAction = resolve; });
+    }
+    return response({ state: initial });
+  }));
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await waitFor(() => expect(room.connected).toBe(true));
+  expect(room.state?.spectators).toEqual(preRestartSpecs);
+  expect(room.state?.spectatorsEpoch).toBe(epoch1);
+  expect(room.state?.spectatorsVersion).toBe(5);
+  const socket = transport.sockets.at(-1);
+
+  // Kick off an HTTP action against the pre-restart runtime before it restarts.
+  let staleCmd!: Promise<boolean>;
+  act(() => { staleCmd = room.command("draw", { source: "deck" }); });
+  await waitFor(() => expect(resolveStaleAction).toBeTypeOf("function"));
+
+  // Server restarts: spectators_epoch increases to epoch2 and spectatorsVersion resets to 0.
+  const emptySpecs = { users: [], guestCount: 0 };
+  const restartedState: RoomState = {
+    ...initial,
+    revision: 4,
+    spectators: emptySpecs,
+    spectatorsEpoch: epoch2,
+    spectatorsVersion: 0,
+  };
+  transport.reply = { ok: true, state: restartedState };
+  act(() => {
+    socket.handlers.disconnect();
+    socket.handlers.connect();
+  });
+  expect(room.state?.spectators).toEqual(emptySpecs);
+  expect(room.state?.spectatorsEpoch).toBe(epoch2);
+  expect(room.state?.spectatorsVersion).toBe(0);
+
+  // Post-restart spectator joins at version 1 (< pre-restart version 5) -> immediately adopted.
+  const postRestartSpecs = { users: [{ name: "Zara", icon: "dog", you: false }], guestCount: 0 };
+  act(() => {
+    socket.handlers["golf:spectators"]({
+      code: "ABC234",
+      spectators: postRestartSpecs,
+      spectatorsEpoch: epoch2,
+      spectatorsVersion: 1,
+    });
+  });
+  expect(room.state?.spectators).toEqual(postRestartSpecs);
+  expect(room.state?.spectatorsEpoch).toBe(epoch2);
+  expect(room.state?.spectatorsVersion).toBe(1);
+
+  // Within the restarted runtime (same epoch2), a lower version (0) is still rejected.
+  act(() => {
+    socket.handlers["golf:spectators"]({
+      code: "ABC234",
+      spectators: emptySpecs,
+      spectatorsEpoch: epoch2,
+      spectatorsVersion: 0,
+    });
+  });
+  expect(room.state?.spectators).toEqual(postRestartSpecs);
+  expect(room.state?.spectatorsEpoch).toBe(epoch2);
+  expect(room.state?.spectatorsVersion).toBe(1);
+
+  // Delayed in-flight HTTP response from dead pre-restart runtime (epoch1, higher version 7) is rejected for spectators.
+  await act(async () => {
+    resolveStaleAction(response({
+      state: {
+        ...initial,
+        revision: 5,
+        spectators: preRestartSpecs,
+        spectatorsEpoch: epoch1,
+        spectatorsVersion: 7,
+      },
+    }));
+    await staleCmd;
+  });
+  expect(room.state?.revision).toBe(5);
+  expect(room.state?.spectators).toEqual(postRestartSpecs);
+  expect(room.state?.spectatorsEpoch).toBe(epoch2);
+  expect(room.state?.spectatorsVersion).toBe(1);
+
+  // Delayed golf:spectators from dead pre-restart runtime (epoch1, version 99) is also ignored.
+  act(() => {
+    socket.handlers["golf:spectators"]({
+      code: "ABC234",
+      spectators: preRestartSpecs,
+      spectatorsEpoch: epoch1,
+      spectatorsVersion: 99,
+    });
+  });
+  expect(room.state?.spectators).toEqual(postRestartSpecs);
+  expect(room.state?.spectatorsEpoch).toBe(epoch2);
+  expect(room.state?.spectatorsVersion).toBe(1);
+
+  // A direct golf:spectators from an even newer epoch (epoch3, version 0) is accepted.
+  const thirdEpochSpecs = { users: [{ name: "Nova", icon: "star", you: false }], guestCount: 0 };
+  act(() => {
+    socket.handlers["golf:spectators"]({
+      code: "ABC234",
+      spectators: thirdEpochSpecs,
+      spectatorsEpoch: epoch3,
+      spectatorsVersion: 0,
+    });
+  });
+  expect(room.state?.spectators).toEqual(thirdEpochSpecs);
+  expect(room.state?.spectatorsEpoch).toBe(epoch3);
+  expect(room.state?.spectatorsVersion).toBe(0);
+});

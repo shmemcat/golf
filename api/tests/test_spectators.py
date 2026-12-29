@@ -1,7 +1,9 @@
 import copy
 import uuid
 
+from golf_server import runtime as runtime_module
 from golf_server.account_contracts import AccountIdentity
+from golf_server.application import create_app
 from golf_server.extensions import db
 from golf_server.models import Room
 from golf_server.statistics import save_results
@@ -90,8 +92,12 @@ def test_spectator_presence_broadcasts_profiles_you_flag_guests_and_dedupes_tabs
     with app.app_context():
         before = copy.deepcopy(db.session.get(Room, code).data)
 
+    epoch = app.extensions["golf_runtime"].spectators_epoch
+    assert isinstance(epoch, int) and 0 < epoch < 2**53
+
     s_host, host_reply = connect_socket(app, host, code)
     assert host_reply["ok"] and host_reply["state"]["spectators"] == {"users": [], "guestCount": 0}
+    assert host_reply["state"]["spectatorsEpoch"] == epoch
     assert host_reply["state"]["spectatorsVersion"] == 0
     s_host.get_received("/golf")
 
@@ -99,6 +105,7 @@ def test_spectator_presence_broadcasts_profiles_you_flag_guests_and_dedupes_tabs
     try:
         s_spec3_a, reply3 = connect_socket(app, spec3, code)
         assert reply3["ok"]
+        assert reply3["state"]["spectatorsEpoch"] == epoch
         assert reply3["state"]["spectatorsVersion"] == 1
         assert reply3["state"]["spectators"] == {
             "users": [{"name": "Zara", "icon": "cat", "you": True}],
@@ -110,6 +117,7 @@ def test_spectator_presence_broadcasts_profiles_you_flag_guests_and_dedupes_tabs
         assert spec_updates == [{
             "code": code,
             "spectators": {"users": [{"name": "Zara", "icon": "cat", "you": False}], "guestCount": 0},
+            "spectatorsEpoch": epoch,
             "spectatorsVersion": 1,
         }]
 
@@ -184,8 +192,10 @@ def test_spectator_presence_broadcasts_profiles_you_flag_guests_and_dedupes_tabs
         assert cleared == {
             "code": code,
             "spectators": {"users": [], "guestCount": 0},
+            "spectatorsEpoch": epoch,
             "spectatorsVersion": 12,
         }
+        assert state(host, code)["spectatorsEpoch"] == epoch
         assert state(host, code)["spectatorsVersion"] == 12
 
         # Room.data is never mutated by spectator presence.
@@ -225,10 +235,12 @@ def test_deleting_live_spectator_account_broadcasts_spectators_update(app, clien
         assert [e["args"][0] for e in spec_events if e["name"] == "golf:removed"] == [
             {"code": code, "reason": "account_deleted"}
         ]
+        epoch = app.extensions["golf_runtime"].spectators_epoch
         host_updates = [e["args"][0] for e in s_host.get_received("/golf") if e["name"] == "golf:spectators"]
         assert host_updates == [{
             "code": code,
             "spectators": {"users": [], "guestCount": 0},
+            "spectatorsEpoch": epoch,
             "spectatorsVersion": 2,
         }]
         runtime = app.extensions["golf_runtime"]
@@ -308,3 +320,82 @@ def test_spectators_version_is_monotonic_per_room_and_cleans_up_on_close_and_pru
         for sock in (s_host1, s_host2, s_spec):
             if sock is not None and sock.is_connected("/golf"):
                 sock.disconnect(namespace="/golf")
+
+
+def test_spectators_epoch_advances_across_server_restart_and_frozen_clock(app, clients, monkeypatch):
+    host, friend, spec1, spec2 = clients(1), clients(2), clients(3), clients(4)
+    code = create(host, mode="multiplayer")["code"]
+    assert post(friend, "/lobbies/join", {"code": code}).status_code == 200
+    assert action(host, code, "start").status_code == 200
+    tick(app)
+
+    epoch1 = app.extensions["golf_runtime"].spectators_epoch
+    assert isinstance(epoch1, int) and 0 < epoch1 < 2**53
+
+    s_host, host_reply = connect_socket(app, host, code)
+    s_spec1 = s_spec2 = None
+    try:
+        assert host_reply["state"]["spectatorsEpoch"] == epoch1
+        assert host_reply["state"]["spectatorsVersion"] == 0
+        s_spec1, reply1 = connect_socket(app, spec1, code)
+        s_spec2, reply2 = connect_socket(app, spec2, code)
+        assert reply1["state"]["spectatorsEpoch"] == epoch1
+        assert reply1["state"]["spectatorsVersion"] == 1
+        assert reply2["state"]["spectatorsEpoch"] == epoch1
+        assert reply2["state"]["spectatorsVersion"] == 2
+        pre_restart_state = state(host, code)
+        assert pre_restart_state["spectatorsEpoch"] == epoch1
+        assert pre_restart_state["spectatorsVersion"] == 2
+    finally:
+        for sock in (s_host, s_spec1, s_spec2):
+            if sock is not None and sock.is_connected("/golf"):
+                sock.disconnect(namespace="/golf")
+
+    # Simulate an immediate restart against the same database, even with a frozen wall clock.
+    frozen_ns = epoch1 * 1_000
+    monkeypatch.setattr(runtime_module.time, "time_ns", lambda: frozen_ns)
+    recreated = create_app({**app.config, "START_GOLF_WORKER": False}, accounts=app.extensions["accounts"])
+    s_re_host = s_re_spec = None
+    try:
+        epoch2 = recreated.extensions["golf_runtime"].spectators_epoch
+        assert isinstance(epoch2, int) and epoch1 < epoch2 < 2**53
+
+        re_host = recreated.test_client()
+        re_host.set_cookie("test_account", "1")
+        re_host.golf_token = re_host.get("/api/golf/session").json["csrf_token"]
+        re_spec = recreated.test_client()
+        re_spec.set_cookie("test_account", "3")
+        re_spec.golf_token = re_spec.get("/api/golf/session").json["csrf_token"]
+
+        s_re_host, re_reply = connect_socket(recreated, re_host, code)
+        assert re_reply["ok"]
+        assert re_reply["state"]["spectators"] == {"users": [], "guestCount": 0}
+        assert re_reply["state"]["spectatorsEpoch"] == epoch2
+        assert re_reply["state"]["spectatorsVersion"] == 0
+        s_re_host.get_received("/golf")
+
+        s_re_spec, re_spec_reply = connect_socket(recreated, re_spec, code)
+        assert re_spec_reply["ok"]
+        assert re_spec_reply["state"]["spectatorsEpoch"] == epoch2
+        assert re_spec_reply["state"]["spectatorsVersion"] == 1
+        updates = [e["args"][0] for e in s_re_host.get_received("/golf") if e["name"] == "golf:spectators"]
+        assert updates == [{
+            "code": code,
+            "spectators": {"users": [{"name": "Player 3", "icon": "user", "you": False}], "guestCount": 0},
+            "spectatorsEpoch": epoch2,
+            "spectatorsVersion": 1,
+        }]
+        post_restart_state = state(re_host, code)
+        assert post_restart_state["spectatorsEpoch"] == epoch2
+        assert post_restart_state["spectatorsVersion"] == 1
+
+        # A third runtime instantiated under the exact same frozen timestamp advances again.
+        epoch3 = runtime_module._next_spectators_epoch()
+        assert epoch2 < epoch3 < 2**53
+    finally:
+        for sock in (s_re_host, s_re_spec):
+            if sock is not None and sock.is_connected("/golf"):
+                sock.disconnect(namespace="/golf")
+        with recreated.app_context():
+            db.session.remove()
+            db.engine.dispose()

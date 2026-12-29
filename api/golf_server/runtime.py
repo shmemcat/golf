@@ -21,6 +21,17 @@ SOCKET_PATH = "golf/socket.io"
 LOBBY_RECONNECT_SECONDS = 120
 ACTIONS = ("start", "close", "leave", "reveal", "advance", "restart", "draw", "replace", "toss")
 
+_SPECTATORS_EPOCH_LOCK = threading.Lock()
+_LAST_SPECTATORS_EPOCH = 0
+
+
+def _next_spectators_epoch():
+    global _LAST_SPECTATORS_EPOCH
+    with _SPECTATORS_EPOCH_LOCK:
+        epoch = max(time.time_ns() // 1_000, _LAST_SPECTATORS_EPOCH + 1)
+        _LAST_SPECTATORS_EPOCH = epoch
+        return epoch
+
 
 class Rejected(ValueError):
     def __init__(self, message, code="INVALID_MOVE", reason=None):
@@ -36,6 +47,7 @@ class GolfRuntime:
         self.connections = {}  # sid -> (room code, actor key)
         self.spectators = {}  # read-only subscriptions, excluded from player presence
         self.spectator_profiles = {}  # sid -> {"name": str, "icon": str} | None
+        self.spectators_epoch = _next_spectators_epoch()
         self.spectator_versions = {}  # room code -> monotonic int for spectator updates
         self.worker = None
         self.recovered = False
@@ -224,6 +236,7 @@ class GolfRuntime:
                 "holeRecords": hole_records,
                 "ready": data.get("ready", []), "rematchReady": data.get("rematchReady", []),
                 "spectators": self.spectators_view(data, actor),
+                "spectatorsEpoch": self.spectators_epoch,
                 "spectatorsVersion": self.spectator_versions.get(data["code"], 0),
                 "idleWarning": False}
 
@@ -268,6 +281,7 @@ class GolfRuntime:
                 {
                     "code": code,
                     "spectators": self.spectators_view(data, actor_key),
+                    "spectatorsEpoch": self.spectators_epoch,
                     "spectatorsVersion": version,
                 },
                 to=sid,

@@ -14,6 +14,7 @@ export interface RoomState {
   game: (Omit<Game, "deck" | "players" | "holeRecords"> & { deckCount: number; players: { score: number; cards: { faceUp: boolean; revealedAtEnd?: boolean; card: Pick<GolfCard, "id"> & Partial<GolfCard> }[] }[] }) | null;
   motion: TableMotion | null; ready: number[]; rematchReady: number[]; idleWarning?: boolean;
   spectators?: SpectatorSummary;
+  spectatorsEpoch?: number;
   spectatorsVersion?: number;
 }
 export interface Statistics {

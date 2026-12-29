@@ -4,15 +4,52 @@ import { GolfError, golfGet, golfPost, golfSession, newRequestId, roomPath, type
 import { useAuth } from "@/context/AuthContext";
 import { resumeOnWake } from "@/lib/socketResume";
 
+interface SpectatorCursor {
+  epoch: number | null;
+  version: number;
+}
+
+const EMPTY_SPECTATOR_CURSOR: SpectatorCursor = { epoch: null, version: -1 };
+
+const finiteNumber = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) ? value : undefined;
+
+function spectatorCursorFromState(state: RoomState | null, code: string): SpectatorCursor {
+  if (!state || state.code !== code || state.closed) return { ...EMPTY_SPECTATOR_CURSOR };
+  return {
+    epoch: finiteNumber(state.spectatorsEpoch) ?? null,
+    version: finiteNumber(state.spectatorsVersion) ?? -1,
+  };
+}
+
+function isStaleSpectatorUpdate(
+  current: SpectatorCursor,
+  incomingEpoch: number | undefined,
+  incomingVersion: number | undefined,
+): boolean {
+  if (incomingEpoch !== undefined && current.epoch !== null && incomingEpoch !== current.epoch) {
+    return incomingEpoch < current.epoch;
+  }
+  return incomingVersion !== undefined && current.version >= 0 && incomingVersion < current.version;
+}
+
+function advanceSpectatorCursor(
+  current: SpectatorCursor,
+  incomingEpoch: number | undefined,
+  incomingVersion: number | undefined,
+): SpectatorCursor {
+  const epochChanged = incomingEpoch !== undefined && current.epoch !== null && incomingEpoch !== current.epoch;
+  return {
+    epoch: incomingEpoch !== undefined ? incomingEpoch : current.epoch,
+    version: incomingVersion !== undefined ? incomingVersion : (epochChanged ? -1 : current.version),
+  };
+}
+
 export function useGolfRoom(code: string, initialState: RoomState | null = null, autoJoin = false) {
   const { user, loading } = useAuth();
   const [state, setState] = useState<RoomState | null>(() => initialState?.code === code ? initialState : null);
   const latest = useRef(state);
-  const spectatorVersion = useRef(
-    initialState?.code === code && typeof initialState.spectatorsVersion === "number"
-      ? initialState.spectatorsVersion
-      : -1,
-  );
+  const spectatorCursor = useRef<SpectatorCursor>(spectatorCursorFromState(initialState, code));
   const accountId = useRef(user?.id);
   const [error, setError] = useState("");
   const [needsJoin, setNeedsJoin] = useState(false);
@@ -27,15 +64,23 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
   const accept = useCallback((next: RoomState) => {
     const current = latest.current?.code === code ? latest.current : null;
     if (next.code !== code || (current && next.revision < current.revision)) return;
-    const incomingVersion = typeof next.spectatorsVersion === "number" ? next.spectatorsVersion : undefined;
-    const currentVersion = current ? spectatorVersion.current : -1;
+    const incomingEpoch = finiteNumber(next.spectatorsEpoch);
+    const incomingVersion = finiteNumber(next.spectatorsVersion);
+    const currentCursor = current ? spectatorCursor.current : EMPTY_SPECTATOR_CURSOR;
     let accepted = next;
-    if (!next.closed && current && current.spectators && currentVersion >= 0 && incomingVersion !== undefined && incomingVersion < currentVersion) {
-      accepted = { ...next, spectators: current.spectators, spectatorsVersion: currentVersion };
-    } else if (incomingVersion !== undefined) {
-      spectatorVersion.current = next.closed ? -1 : incomingVersion;
+    if (!next.closed && current && current.spectators && isStaleSpectatorUpdate(currentCursor, incomingEpoch, incomingVersion)) {
+      accepted = {
+        ...next,
+        spectators: current.spectators,
+        ...(currentCursor.epoch !== null ? { spectatorsEpoch: currentCursor.epoch } : {}),
+        ...(currentCursor.version >= 0 ? { spectatorsVersion: currentCursor.version } : {}),
+      };
+    } else if (next.closed) {
+      spectatorCursor.current = { ...EMPTY_SPECTATOR_CURSOR };
+    } else if (incomingEpoch !== undefined || incomingVersion !== undefined) {
+      spectatorCursor.current = advanceSpectatorCursor(currentCursor, incomingEpoch, incomingVersion);
     } else if (!current) {
-      spectatorVersion.current = -1;
+      spectatorCursor.current = { ...EMPTY_SPECTATOR_CURSOR };
     }
     latest.current = accepted;
     setState(accepted);
@@ -45,7 +90,7 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
     let alive = true;
     if (latest.current?.code !== code || accountId.current !== user?.id) {
       latest.current = null;
-      spectatorVersion.current = -1;
+      spectatorCursor.current = { ...EMPTY_SPECTATOR_CURSOR };
       setState(null);
     }
     accountId.current = user?.id;
@@ -95,7 +140,7 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
       setConnected(false);
       if (latest.current && !latest.current.game && reason === "disconnected") {
         latest.current = null;
-        spectatorVersion.current = -1;
+        spectatorCursor.current = { ...EMPTY_SPECTATOR_CURSOR };
         setState(null);
         setNeedsJoin(!autoJoin);
         setError(message);
@@ -108,14 +153,19 @@ export function useGolfRoom(code: string, initialState: RoomState | null = null,
       }
     };
     socket.on("golf:state", (next: RoomState) => { if (alive && !removed) accept(next); });
-    socket.on("golf:spectators", (event: { code?: string; spectators?: SpectatorSummary; spectatorsVersion?: number } = {}) => {
-      if (!alive || removed || event.code !== code || !event.spectators || !latest.current || latest.current.code !== code) return;
-      const incomingVersion = typeof event.spectatorsVersion === "number" ? event.spectatorsVersion : undefined;
-      if (incomingVersion !== undefined && spectatorVersion.current >= 0 && incomingVersion < spectatorVersion.current) return;
-      if (incomingVersion !== undefined) spectatorVersion.current = incomingVersion;
+    socket.on("golf:spectators", (event: { code?: string; spectators?: SpectatorSummary; spectatorsEpoch?: number; spectatorsVersion?: number } = {}) => {
+      if (!alive || removed || event.code !== code || !event.spectators || !latest.current || latest.current.code !== code || latest.current.closed) return;
+      const incomingEpoch = finiteNumber(event.spectatorsEpoch);
+      const incomingVersion = finiteNumber(event.spectatorsVersion);
+      const currentCursor = spectatorCursor.current;
+      if (isStaleSpectatorUpdate(currentCursor, incomingEpoch, incomingVersion)) return;
+      if (incomingEpoch !== undefined || incomingVersion !== undefined) {
+        spectatorCursor.current = advanceSpectatorCursor(currentCursor, incomingEpoch, incomingVersion);
+      }
       const next: RoomState = {
         ...latest.current,
         spectators: event.spectators,
+        ...(incomingEpoch !== undefined ? { spectatorsEpoch: incomingEpoch } : {}),
         ...(incomingVersion !== undefined ? { spectatorsVersion: incomingVersion } : {}),
       };
       latest.current = next;
